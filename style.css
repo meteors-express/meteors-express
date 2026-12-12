@@ -23,7 +23,9 @@ body{
   font-family:"Segoe UI",Tahoma,Arial,sans-serif;
   background:var(--bg);color:var(--txt);
   min-height:100vh;overflow-x:hidden;
+  color-scheme:dark;
 }
+body.light{color-scheme:light}
 .bg{position:fixed;inset:0;z-index:-1;overflow:hidden;
   background:radial-gradient(circle at 80% 8%,rgba(27,111,174,.42),transparent 45%),
              radial-gradient(circle at 12% 88%,rgba(212,43,30,.32),transparent 46%);}
@@ -67,12 +69,28 @@ body.light .top{background:rgba(255,255,255,.9)}
 .tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end}
 select,.icobtn{font-family:inherit;font-size:13px;color:var(--txt);
   background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:7px 10px;cursor:pointer}
+/* القوائم المنسدلة: خلفية معتمة واختيارات بألوان صريحة — حتى يظهر النص في الوضع الليلي */
+select{background:#16293A;color:#F5F1EA;border-color:rgba(255,255,255,.18)}
+select option,select optgroup{background:#16293A;color:#F5F1EA}
+select option:checked{background:#1B6FAE;color:#fff}
+body.light select{background:#FFFFFF;color:#0E2233;border-color:rgba(14,34,51,.16)}
+body.light select option,body.light select optgroup{background:#FFFFFF;color:#0E2233}
+body.light select option:checked{background:#1B6FAE;color:#fff}
 .icobtn{font-size:15px;line-height:1;padding:7px 9px}
 .who{font-size:13px;color:var(--dim)}
 .bell{position:relative}
 .bell i{display:none;position:absolute;top:2px;left:2px;width:8px;height:8px;border-radius:50%;background:var(--red)}
 .bell.has i{display:block}
 .sel{font-family:inherit;font-size:11px;color:var(--txt);background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:5px 7px}
+.sel{background:#16293A;color:#F5F1EA}
+body.light .sel{background:#FFFFFF;color:#0E2233}
+/* الحقول والنصوص في الوضع الليلي */
+input,textarea{color:var(--txt)}
+input::placeholder,textarea::placeholder{color:#8FA3B5}
+body.light input::placeholder,body.light textarea::placeholder{color:#8A9AA8}
+/* الجداول والكروت والشرائح: لون نص صريح في الحالتين */
+table.tb td,table.tb th{color:var(--txt)}
+body.light table.tb td,body.light table.tb th{color:#0E2233}
 
 .stats{min-width:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;padding:16px 20px 4px}
 .stat{background:var(--panel);border:1px solid var(--line);border-radius:14px;
@@ -97,7 +115,7 @@ select,.icobtn{font-family:inherit;font-size:13px;color:var(--txt);
 .head p{font-size:12px;color:var(--dim);margin-top:3px}
 
 .tablewrap{overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch}
-/* على الموبايل: الجدول كروت، كل خانة بعنوانها — مفيش سحب أفقي */
+/* على الهاتف: الجدول كروت، كل خانة بعنوانها — بلا تمرير أفقي */
 @media screen and (max-width:560px){
   .tablewrap{overflow:visible}
   table.tbcard,table.tbcard tbody{display:block;width:100%;border:0;background:none}
@@ -451,8 +469,8 @@ td input.pick{width:16px;height:16px;accent-color:var(--blue);cursor:pointer}
 #printArea .wbsheet.sd .wbx-halves{gap:0 1.1em;flex:0 0 auto;border:0}
 /* فاصل أبيض واضح بين الصفوف — المنحنيات ما تلمسش بعض */
 #printArea .wbsheet.sd .wbx-col{gap:.9em}
-/* الست خانات كلها نفس المقاس بالظبط، والارتفاع بالـem عشان يفضل متناسب مع أي ورقة */
-/* الست خانات كلها نفس المقاس بالظبط — مفيش خانة أطول من التانية */
+/* الخانات الست كلها بالمقاس نفسه تمامًا، والارتفاع بالـem ليبقى متناسبًا مع أي ورقة */
+/* الخانات الست كلها بالمقاس نفسه تمامًا — لا خانة أطول من الأخرى */
 #printArea .wbsheet.sd .wbx-f{position:relative;flex:0 0 auto;
   height:19mm;min-height:19mm;max-height:19mm;
   border:.7pt solid #000;border-radius:2.5mm;padding:1.7mm 2.6mm;

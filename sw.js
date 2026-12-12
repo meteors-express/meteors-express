@@ -1,6 +1,6 @@
 // METEORS EXPRESS — service worker
 // الفتح: بيجيب أحدث نسخة من السيرفر لو النت سريع، ولو النت بطيء أو مقطوع بيفتح من الكاش على طول.
-// يعني أي ملفات جديدة ترفعها بتوصل لوحدها من غير ما حد يمسح حاجة.
+// أي ملفات جديدة تُرفع تصل وحدها دون أن يمسح أحد شيئًا.
 const CACHE = 'meteors-shell-v3';
 const SHELL = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest'];
 const SDK_HOST = 'www.gstatic.com';
@@ -36,12 +36,12 @@ async function cacheGet(url) {
   try { const c = await caches.open(CACHE); return (await c.match(keyOf(url))) || (await c.match('./index.html')); } catch (e) { return null; }
 }
 
-// بنعمل ريكوست جديد من اللينك نفسه: مفيش كاش متصفح ولا قيود على ريكوستات فتح الصفحة
+// يُنشأ طلب جديد من الرابط نفسه: بلا كاش المتصفح ولا قيود على طلبات فتح الصفحة
 function refetch(req) {
   return fetch(req.url, { method: 'GET', credentials: 'same-origin', redirect: 'follow', cache: 'no-store' });
 }
 
-// ملفات البرنامج: بنجيبها من السيرفر الأول (عشان أي تحديث يوصل فورًا)، ولو مفيش نت بنفتح من الكاش
+// ملفات البرنامج: تُجلب من السيرفر أولًا (ليصل أي تحديث فورًا)، وعند انقطاع الشبكة تُفتح من الكاش
 function networkFirst(req) {
   const url = req.url;
   return Promise.resolve()
@@ -58,7 +58,7 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
 
-  // ملفات فايربيز: اللينك ثابت لكل نسخة، فالكاش الأول أسرع وأأمن
+  // ملفات فايربيز: الرابط ثابت لكل نسخة، فالكاش أولًا أسرع وأأمن
   if (url.hostname === SDK_HOST) {
     e.respondWith(caches.open(CACHE).then(c => c.match(req).then(hit => hit ||
       fetch(req).then(r => { c.put(req, r.clone()); return r; }).catch(() => hit))));

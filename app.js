@@ -1,32 +1,34 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-12.1';
+const BUILD = '2026-12-13.14';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع'];
 const ROLE = { manager: 'مدير الشركة', staff: 'موظف', courier: 'مندوب', sales: 'مندوب مبيعات', cs: 'خدمة العملاء', merchant: 'تاجر' };
 const G_SHIP = 'الشحنات';
-const G_MONEY = 'الفلوس';
+const G_MONEY = 'المالية';
 const G_REP = 'التقارير';
 const G_ADM = 'الإدارة';
 const PERMS = [
   ['orders.view', 'يشوف الشحنات', G_SHIP],
   ['orders.create', 'يعمل بوليصة', G_SHIP],
-  ['orders.edit', 'يعدّل بيانات أوردر', G_SHIP],
+  ['orders.edit', 'يعدّل بيانات الشحنة', G_SHIP],
   ['edits.approve', 'يوافق على تعديلات التجار', G_SHIP],
-  ['orders.state', 'يغيّر حالة أوردر', G_SHIP],
+  ['orders.state', 'يغيّر حالة الشحنة', G_SHIP],
   ['orders.assign', 'يعيّن مندوب', G_SHIP],
-  ['orders.note', 'يسجّل مكالمة أو ملاحظة على الأوردر', G_SHIP],
+  ['orders.note', 'يسجّل مكالمة أو ملاحظة على الشحنة', G_SHIP],
   ['orders.follow', 'متابعة الشحنات المتأخرة', G_SHIP],
   ['follow.resolve', 'يقفل طلب متابعة ويكتب نتيجته', G_SHIP],
   ['orders.batch', 'استلام وتوزيع دفعات للمندوبين', G_SHIP],
-  ['returns.handle', 'يستلم ويرجّع المرتجعات', G_SHIP],
-  ['history.view', 'يشوف حركة الأوردرات زي المدير', G_SHIP],
+  ['returns.handle', 'يستلم ويعيد المرتجعات', G_SHIP],
+  ['history.view', 'يرى حركة الطلبات مثل المدير', G_SHIP],
+  ['history.delete', 'حذف حركة من سجل الشحنة', G_SHIP],
   ['fee.override', 'يعدّل سعر الشحن', G_MONEY],
+  ['fee.view', 'رؤية أسعار الشحن', G_MONEY],
   ['cash.confirm', 'يأكد استلام التحصيل من المندوب', G_MONEY],
   ['custody.close', 'يقفّل عهدة مندوب ويستلمها', G_MONEY],
   ['custody.receive', 'يستلم عهدة من موظف', G_MONEY],
-  ['payout.pay', 'يدفع مستحقات التاجر أوردر بأوردر', G_MONEY],
+  ['payout.pay', 'يدفع مستحقات التاجر شحنة بشحنة', G_MONEY],
   ['payout.batch', 'يسوّي حساب تاجر ويدفع المستحق كله مرة واحدة', G_MONEY],
   ['comm.pay', 'يصرف عمولات المندوبين', G_MONEY],
   ['money.recon', 'المطابقة المالية وكشف التسويات', G_MONEY],
@@ -34,22 +36,84 @@ const PERMS = [
   ['audit.view', 'سجل الحركة', G_REP],
   ['prices.manage', 'قوائم الأسعار', G_ADM],
   ['users.manage', 'المستخدمين والصلاحيات', G_ADM],
+  ['users.add', 'إضافة مستخدمين', G_ADM],
+  ['users.deactivate', 'إيقاف وتفعيل الحسابات', G_ADM],
   ['branches.manage', 'الفروع', G_ADM],
   ['settings.manage', 'إعدادات الشركة', G_ADM]
 ];
 const SPERMS = [
-  ['orders.note', 'يسجّل ملاحظة أو مكالمة على أوردرات تجاره', 'تجاري'],
-  ['orders.follow', 'يتابع أوردرات تجاره المتأخرة', 'تجاري'],
+  ['orders.note', 'يسجّل ملاحظة أو مكالمة على شحنات تجاره', 'تجاري'],
+  ['orders.follow', 'يتابع شحنات تجاره المتأخرة', 'تجاري'],
   ['report.view', 'ينزّل تقرير تجاره ملف CSV', 'تجاري']
 ];
 const ROLE_PERMS = {
-  manager: PERMS.map(p => p[0]),
+  manager: PERMS.map(p => p[0]).filter(function (k) { return k !== 'fee.view'; }),
   sales: ['orders.note', 'orders.follow'],
   cs: ['orders.note', 'orders.follow', 'follow.resolve'],
   staff: ['orders.view', 'orders.create', 'orders.edit', 'orders.state', 'orders.assign', 'orders.batch', 'payout.pay', 'returns.handle', 'custody.close', 'report.view'],
-  courier: [],
+  courier: ['pickup.see', 'cash.see'],
   merchant: []
 };
+
+
+// ===== إسناد إضافة المستخدمين: من ينشئ من، وبأي صلاحيات =====
+const ROLE_RANK = { manager: 5, staff: 4, cs: 3, sales: 3, courier: 2, merchant: 1 };
+const ADD_ROLES = ['staff', 'sales', 'cs', 'courier', 'merchant'];
+function roleRank(r) { return ROLE_RANK[r] || 0; }
+function myRank() { return me ? roleRank(me.role) : 0; }
+// الأدوار التي يحق لي إنشاء حساب بها
+function addableRoles() {
+  if (!me) return [];
+  if (me.role === 'manager') return ['manager'].concat(ADD_ROLES);
+  if (!can('users.add')) return [];
+  return (me.addRoles || []).filter(function (r) { return ADD_ROLES.indexOf(r) >= 0 && roleRank(r) <= myRank(); });
+}
+// الأدوار التي يحق لي منحها لشخص آخر
+function delegableRoles() {
+  if (!me) return [];
+  if (me.role === 'manager') return ADD_ROLES.slice();
+  return addableRoles().filter(function (r) { return ADD_ROLES.indexOf(r) >= 0; });
+}
+function mayAddRole(r) { return addableRoles().indexOf(r) >= 0; }
+// لا أمسّ حسابًا أعلى مني ولا حساب مدير
+function mayTouchUser(u) {
+  if (!me || !u) return false;
+  if (me.role === 'manager') return true;
+  if (u.id === me.id) return false;
+  if (roleRank(u.role) >= 5) return false;
+  return roleRank(u.role) < myRank();
+}
+// الصلاحيات التي يحق لي منحها
+function grantablePerms() {
+  if (!me) return [];
+  if (me.role === 'manager') return PERMS.concat(CPERMS).map(function (p) { return p[0]; });
+  const mine = permsOf(me);
+  return PERMS.concat(CPERMS).map(function (p) { return p[0]; }).filter(function (k) {
+    return mine.indexOf(k) >= 0 && k !== 'users.add' && k !== 'users.manage';
+  });
+}
+function permLabel(k) {
+  const p = PERMS.filter(function (x) { return x[0] === k; })[0] || MPERMS.filter(function (x) { return x[0] === k; })[0];
+  return p ? p[1] : k;
+}
+function canManageUsers() { return can('users.manage') || can('users.add'); }
+// المالك: صاحب الحساب fbRole=owner، وفي النسخة المحلية أول حساب مدير
+function ownerId() {
+  const byFb = (db.users || []).filter(function (u) { return u.fbRole === 'owner'; })[0];
+  if (byFb) return byFb.id;
+  const mgrs = (db.users || []).filter(function (u) { return u.role === 'manager'; }).sort(function (a, b) { return a.id - b.id; });
+  return mgrs.length ? mgrs[0].id : 0;
+}
+function isOwnerUser(u) { return !!u && Number(u.id) === Number(ownerId()); }
+function iAmOwner() { return isOwnerUser(me); }
+// من يستطيع إيقاف حساب أو تفعيله: من يملك الصلاحية، وعلى حساب أدنى منه فقط
+function canLock(u) {
+  if (!me || !u) return false;
+  if (!can('users.deactivate')) return false;
+  if (isOwnerUser(u)) return false;
+  if (u.id === me.id) return false;
+  return roleRank(u.role) < myRank();
+}
 const GOVS = ['القاهرة', 'الجيزة', 'القليوبية', 'الإسكندرية', 'الدقهلية', 'الشرقية', 'المنوفية', 'الغربية', 'كفر الشيخ', 'البحيرة', 'دمياط', 'بورسعيد', 'الإسماعيلية', 'السويس', 'شمال سيناء', 'جنوب سيناء', 'الفيوم', 'بني سويف', 'المنيا', 'أسيوط', 'سوهاج', 'قنا', 'الأقصر', 'أسوان', 'البحر الأحمر', 'الوادي الجديد', 'مطروح'];
 
 
@@ -62,16 +126,27 @@ function addrRest(c) {
   c = c || {};
   return [c.area, c.addr].map(function (v) { return String(v === undefined || v === null ? '' : v).trim(); }).filter(Boolean).join(' — ');
 }const ATT_DEFAULT = ['العميل غير موجود', 'لا يوجد رد على الهاتف', 'العنوان غير صحيح', 'رفض الاستلام', 'طلب تأجيل'];
-const RET_DEFAULT = ['العميل غير موجود', 'العميل رفض الاستلام', 'لا يوجد رد على الهاتف', 'الطلب اتلغى', 'العنوان غير صحيح'];
+const RET_DEFAULT = ['العميل غير موجود', 'العميل رفض الاستلام', 'لا يوجد رد على الهاتف', 'الطلب أُلغي', 'العنوان غير صحيح'];
 const MPERMS = [
-  ['orders.create', 'ينشئ طلبًا جديدًا بنفسه', 'أوردراته'],
-  ['orders.edit', 'يعدّل أوردر قبل ما الشركة تستلمه', 'أوردراته'],
-  ['orders.note', 'يسجّل ملاحظة أو مكالمة على أوردراته', 'أوردراته'],
-  ['orders.follow', 'يتابع شحناته المتأخرة', 'أوردراته'],
-  ['history.view', 'يشوف حركة أوردراته بالتفصيل (مين عمل إيه وامتى)', 'معلومات'],
-  ['report.view', 'ينزّل شحناته ملف CSV', 'معلومات']
+  ['orders.view', 'يرى قائمة شحناته', 'شحناته'],
+  ['orders.create', 'ينشئ شحنة جديدة بنفسه', 'شحناته'],
+  ['orders.edit', 'يعدّل الشحنة قبل أن تستلمها الشركة', 'شحناته'],
+  ['orders.note', 'يسجّل ملاحظة أو مكالمة على شحناته', 'شحناته'],
+  ['orders.follow', 'يتابع شحناته المتأخرة', 'شحناته'],
+  ['history.view', 'يرى حركة طلباته بالتفصيل (من نفّذ ماذا ومتى)', 'معلومات'],
+  ['report.view', 'ينزّل شحناته ملف CSV', 'معلومات'],
+  ['pickup.request', 'يطلب استلام شحناته من الشركة', 'شحناته'],
+  ['profile.self', 'بياناته وأسعار الشحن المتفق عليها', 'معلومات'],
+  ['prices.view', 'أسعار الشحن المتفق عليها', 'معلومات'],
+  ['fee.view', 'رؤية أسعار الشحن', 'معلومات'],
+  ['statement.view', 'كشف حسابه ومستحقاته', 'معلومات']
 ];
-const MPERMS_DEFAULT = ['orders.create', 'orders.edit'];
+const MPERMS_DEFAULT = ['orders.create', 'orders.edit', 'pickup.request', 'profile.self', 'prices.view', 'statement.view'];
+// صلاحيات المندوب الخاصة بشاشته
+const CPERMS = [
+  ['pickup.see', 'يرى طلبات الاستلام المخصصة له', 'تسليماته'],
+  ['cash.see', 'يرى تحصيله وعهدته', 'تسليماته']
+];
 const NOTE_TYPES = ['اتصال بالعميل', 'العميل اتصل', 'شكوى', 'العميل طلب تأجيل', 'ملاحظة تشغيل'];
 const NEXT = {
   'مرفوع': ['في المخزن', 'قيد التوصيل'],
@@ -104,7 +179,7 @@ function commFor(u, cod) {
   if (!v) return 0;
   return c.mode === 'percent' ? Math.round((Number(cod) || 0) * v / 100) : v;
 }
-// صافي الشركة من أوردر مسلّم = الشحن ناقص عمولة المندوب (نفس حساب لوحة المالك)
+// صافي الشركة من شحنة مسلَّمة = الشحن ناقص عمولة المندوب (نفس حساب لوحة المالك)
 function companyNetOf(list) {
   return (list || []).filter(x => x.state === 'تم التسليم')
     .reduce((a, x) => a + (x.fee || 0) - commFor(db.users.find(u => u.id === x.courierId) || {}, x.cod || 0), 0);
@@ -115,16 +190,45 @@ function commOf(list, u) {
 function courierOwed(cid) {
   return (db.commLedger || []).filter(e => e.courierId === cid && !e.settled).reduce((a, e) => a + (e.amount || 0), 0);
 }
+// نطاق الفرع: عند تفعيل «الموظف يرى شحنات فرعه فقط» تُقفل الأرقام والكشوف على فرعه أيضًا
+function branchScoped() { return !!me && me.role === 'staff' && !!(db.settings && db.settings.branchScope); }
+function inBranch(x) { return !branchScoped() || (!!x && x.branchId === me.branch); }
+// نطاق البيانات: كل دور يرى ما يملكه أو يُسند إليه فقط
+function roleOrders() {
+  const all = db.orders || [];
+  if (!me) return all;
+  if (me.role === 'merchant') return all.filter(x => x.merchantId === me.id);
+  if (me.role === 'courier') return all.filter(x => x.courierId === me.id);
+  if (me.role === 'sales') {
+    const ids = myMerchants().map(m => m.id);
+    return all.filter(x => ids.indexOf(x.merchantId) >= 0);
+  }
+  return all;
+}
+function myOrders() {
+  const l = roleOrders();
+  return branchScoped() ? l.filter(inBranch) : l;
+}
+// الشاشات العامة تظهر برؤية الشركة لمن مُنح صلاحيتها صراحة
+const COMPANY_VIEWS = ['money', 'audit', 'brs', 'settings', 'notifs', 'prices', 'maccounts', 'caccounts'];
+function viewOrders(view) {
+  const scoped = ['acc', 'money', 'reports', 'report'].indexOf(view) >= 0;
+  if (me && (me.role === 'manager' || me.role === 'staff')) {
+    return (scoped && branchScoped()) ? db.orders.filter(inBranch) : db.orders;
+  }
+  return COMPANY_VIEWS.indexOf(view) >= 0 ? db.orders : myOrders();
+}
+function scopedList(list) { return branchScoped() ? (list || []).filter(inBranch) : (list || []); }
 function courierOpen(cid) {
-  return db.orders.filter(x => x.courierId === cid && !x.holder &&
-    (x.state === 'قيد التوصيل' || x.state === 'قيد المرتجع' || (x.state === 'تم التسليم' && !x.cash && !x.holder)));
+  return scopedList(db.orders.filter(x => x.courierId === cid && !x.holder &&
+    (x.state === 'قيد التوصيل' || x.state === 'قيد المرتجع' || (x.state === 'تم التسليم' && !x.cash && !x.holder))));
 }
 function cashOf(list) { return list.filter(x => x.state === 'تم التسليم' && !x.cash).reduce((a, x) => a + (x.cod || 0), 0); }
 function retsOf(list) { return list.filter(x => x.state === 'قيد المرتجع'); }
-function holdersWithCustody() {
-  const ids = [];
-  db.orders.forEach(x => { if (x.holder && ids.indexOf(x.holder) < 0) ids.push(x.holder); });
-  return ids.map(id => ({ id: id, u: db.users.find(u => u.id === id) || { name: '—' }, list: db.orders.filter(x => x.holder === id) }));
+function holdersWithCustody(list) {
+  const src = list || myOrders(), ids = [];
+  src.forEach(x => { if (x.holder && ids.indexOf(x.holder) < 0) ids.push(x.holder); });
+  return ids.map(id => ({ id: id, u: db.users.find(u => u.id === id) || { name: '—' }, list: src.filter(x => x.holder === id) }));
 }
 function cnt(n, one, two, many) { return n + ' ' + (n === 1 ? one : n === 2 ? two : many); }
 function daysSince(ts) {
@@ -138,7 +242,7 @@ function nextNum() { return Math.max(numStart() - 1, db.orders.reduce((a, x) => 
 // ترقيم الطلبات: على الجهاز كما هو، وعلى Firestore بمعاملة واحدة حتى لا يتعارض مستخدمان
 function numsLocal(n) { const out = []; for (let i = 0; i < n; i++) out.push(nextNum() + i); return out; }
 function companyId() { return String((db.settings && db.settings.companyId) || 'main'); }
-// ترقيم + حفظ الأوردر في ترانزاكشن واحد: مستحيل رقم يتصرف من غير أوردر أو العكس.
+// ترقيم وحفظ الطلب في معاملة واحدة: لا يصرف رقم دون طلب ولا العكس.
 // العدّاد لكل شركة، والريتري على تعارض التزامن متعامل هنا.
 function fbCreateOrders(drafts) {
   const cref = FBX.db.doc('counters/' + companyId());
@@ -173,15 +277,15 @@ let searchQ = '';
 // ما طابق في البحث: رقم الطلب، هاتف العميل، اسمه، التاجر، أو العنوان
 function matchField(o, q) {
   if (!q) return '';
-  if (codeHit(o, q)) return 'رقم الأوردر';
+  if (codeHit(o, q)) return 'رقم الشحنة';
   const s = String(q).toLowerCase();
-  if ((String(o.cust.phone || '') + ' ' + String(o.cust.phone2 || '')).indexOf(s) >= 0) return 'موبايل العميل';
+  if ((String(o.cust.phone || '') + ' ' + String(o.cust.phone2 || '')).indexOf(s) >= 0) return 'هاتف العميل';
   if (String(o.cust.name || '').toLowerCase().indexOf(s) >= 0) return 'اسم العميل';
   if ((String(o.cust.area || '') + ' ' + String(o.cust.addr || '')).toLowerCase().indexOf(s) >= 0) return 'عنوان العميل';
   if (String(userName(o.merchantId)).toLowerCase().indexOf(s) >= 0) return 'التاجر';
   return '';
 }
-// بحث برقم الأوردر: sh1 / SH1 / sh001 / Sh001 / 1 كلهم يوصلوا لنفس الأوردر
+// بحث برقم الشحنة: sh1 / SH1 / sh001 / Sh001 / 1 كلها تصل إلى الشحنة نفسها
 function codeHit(o, q) {
   const k = codeKey(q);
   if (!k) return false;
@@ -206,6 +310,23 @@ function migrate() {
   if (!Array.isArray(db.settings.attemptReasons) || !db.settings.attemptReasons.length) { db.settings.attemptReasons = ATT_DEFAULT.slice(); ch = true; }
   if (!Array.isArray(db.settings.returnReasons) || !db.settings.returnReasons.length) { db.settings.returnReasons = RET_DEFAULT.slice(); ch = true; }
   db.users.forEach(u => { if (u.role === 'merchant' && !u.perms) { u.perms = MPERMS_DEFAULT.slice(); ch = true; } });
+  // عناصر القوائم صارت مرتبطة بصلاحيات: نمنح الحسابات القديمة صلاحيات عناصرها مرة واحدة
+  if (!db.settings.menuPerms) {
+    db.users.forEach(u => {
+      if (u.role === 'merchant') {
+        const need = ['pickup.request', 'profile.self', 'prices.view', 'statement.view'];
+        const p = (u.perms || MPERMS_DEFAULT).slice();
+        need.forEach(k => { if (p.indexOf(k) < 0) p.push(k); });
+        u.perms = p; ch = true;
+      }
+      if (u.role === 'courier') {
+        const p = (u.perms || []).slice();
+        ['pickup.see', 'cash.see'].forEach(k => { if (p.indexOf(k) < 0) p.push(k); });
+        u.perms = p; ch = true;
+      }
+    });
+    db.settings.menuPerms = 1; ch = true;
+  }
   db.users.forEach(u => { if (!u.email && u.user) { u.email = u.user + '@meteors.local'; ch = true; } });
   if (!Array.isArray(db.edits)) { db.edits = []; ch = true; }
   // مندوبين مبيعات على قاعدة قديمة: نضيفهم مرة واحدة ونربط التجار
@@ -285,7 +406,7 @@ function userName(id) {
   return d ? (String(d.name || '').trim() || '—') : '—';
 }
 // الاسم التجاري الذي يُطبع على البوليصة والكشوف: ما كتبه المالك حرفيًا،
-// مش إيميل الدخول ولا اسم الحساب
+// لا بريد الدخول ولا اسم الحساب
 function courierPhoneOf(o) {
   const u = db.users.find(x => x.id === Number(o.courierId));
   if (u && u.phone) return u.phone;
@@ -360,53 +481,69 @@ function feeFor(merchantId, gov) {
   return Number(l.govs[gov]) || 0;
 }
 
-function menuForRaw(u) {
-  if (u.role === 'merchant') {
-    const mm = [['mdash', 'أوردراتي']];
-    if (can('orders.create')) mm.push(['mnew', 'أوردر جديد']);
-    if (can('orders.follow')) mm.push(['follow', 'شحنات تحتاج متابعة']);
-    mm.push(['mpick', 'طلب بيك اب'], ['mprof', 'بياناتي'], ['mprices', 'أسعار الشحن'], ['macc', 'الحسابات']);
-    return mm;
-  }
-  if (u.role === 'courier') return [['cdash', 'تسليماتي'], ['cpick', 'طلبات بيك اب'], ['cash', 'التحصيل']];
-  if (u.role === 'sales') {
-    const sm = [['sdash', 'تجاري']];
-    if (can('orders.follow')) sm.push(['follow', 'أوردرات محتاجة متابعة']);
-    return sm;
-  }
-  if (u.role === 'cs') {
-    const cm = [['csdash', 'طلبات المتابعة']];
-    if (can('orders.view')) cm.push(['ship', 'الشحنات']);
-    return cm;
-  }
+const HOME_ITEM = { merchant: ['mdash', 'شحناتي'], courier: ['cdash', 'تسليماتي'], sales: ['sdash', 'تجاري'], cs: ['csdash', 'طلبات المتابعة'] };
+const OFFICE_SKIP = {
+  merchant: ['own', 'dash', 'new', 'import', 'follow', 'pick', 'report', 'reports'],
+  courier: ['own', 'dash', 'pick'],
+  sales: ['own', 'dash', 'follow', 'pick'],
+  cs: ['own', 'dash', 'follow', 'pick']
+};
+// عناصر المكتب المشتركة: كل عنصر مربوط بالصلاحية التي تعنيه
+function officeItems(skip, strict) {
   const m = [];
+  const put = function (k, t) { if ((skip || []).indexOf(k) < 0) m.push([k, t]); };
   if (can('orders.view')) {
-    if (can('settings.manage')) m.push(['own', 'لوحة المالك']);
-    m.push(['dash', 'الرئيسية']); m.push(['ship', 'الشحنات']); m.push(['pick', 'طلبات بيك اب']);
+    if (can('settings.manage')) put('own', 'لوحة المالك');
+    put('dash', 'الرئيسية'); put('ship', 'الشحنات'); put('pick', 'طلبات الاستلام');
   }
-  if (can('orders.create')) m.push(['new', 'بوليصة جديدة']);
-  if (can('orders.create')) m.push(['import', 'استيراد شحنات']);
-  if (can('returns.handle')) m.push(['ret', 'المرتجعات']);
-  if (can('orders.follow')) m.push(['follow', 'متابعة الشحنات']);
-  if (can('orders.batch')) m.push(['batch', 'استلام وتوزيع']);
-  if (can('edits.approve')) m.push(['edits', 'طلبات تعديل التجار']);
-  if (can('orders.state')) m.push(['branch', 'تحويل بين الفروع']);
-  if (can('payout.pay') || can('cash.confirm')) m.push(['acc', 'الحسابات']);
-  if (can('money.recon') || can('payout.batch')) m.push(['money', 'المطابقة المالية']);
-  if (can('report.view')) m.push(['report', 'التقرير اليومي']);
-  if (can('report.view')) m.push(['reports', 'تقارير للطباعة']);
-  if (can('prices.manage')) m.push(['prices', 'قوائم الأسعار']);
-  if (can('users.manage')) { m.push(['maccounts', 'حسابات التجار']); m.push(['caccounts', 'حسابات المندوبين']); }
-  if (can('users.manage') || can('custody.close') || can('custody.receive')) m.push(['cashboard', 'العهد والتحصيل']);
-  if (can('branches.manage')) m.push(['brs', 'الفروع']);
-  if (can('users.manage')) m.push(['users', 'المستخدمين']);
-  if (can('audit.view')) m.push(['audit', 'سجل الحركة']);
-  if (can('settings.manage')) m.push(['notifs', 'الإشعارات']);
-  if (can('settings.manage')) m.push(['settings', 'إعدادات الشركة']);
-  if (!m.length) m.push(['dash', 'الرئيسية']);
+  if (can('orders.create')) { put('new', 'بوليصة جديدة'); put('import', 'استيراد شحنات'); }
+  if (can('returns.handle')) put('ret', 'المرتجعات');
+  if (can('orders.follow')) put('follow', 'متابعة الشحنات');
+  if (can('orders.batch')) put('batch', 'استلام وتوزيع');
+  if (can('edits.approve')) put('edits', 'طلبات تعديل التجار');
+  if (can('orders.state')) put('branch', 'تحويل بين الفروع');
+  if (can('payout.pay') || can('cash.confirm')) put('acc', 'الحسابات');
+  if (can('money.recon') || can('payout.batch')) put('money', 'المطابقة المالية');
+  if (can('report.view')) { put('report', 'التقرير اليومي'); put('reports', 'تقارير للطباعة'); }
+  if (can('prices.manage') && canFee()) put('prices', 'قوائم الأسعار');
+  if (can('users.manage')) { put('maccounts', 'حسابات التجار'); put('caccounts', 'حسابات المندوبين'); }
+  if (strict ? (can('custody.close') || can('custody.receive')) : (can('users.manage') || can('custody.close') || can('custody.receive'))) put('cashboard', 'العهد والتحصيل');
+  if (can('branches.manage')) put('brs', 'الفروع');
+  if (canManageUsers()) put('users', 'المستخدمين');
+  if (can('audit.view')) put('audit', 'سجل الحركة');
+  if (can('settings.manage')) { put('notifs', 'الإشعارات'); put('settings', 'إعدادات الشركة'); }
   return m;
 }
-
+// عناصر الدور الخاصة، كل واحد بصلاحيته
+function roleItems(role) {
+  const m = [];
+  if (role === 'merchant') {
+    if (can('orders.create')) m.push(['mnew', 'شحنة جديدة']);
+    if (can('orders.follow')) m.push(['follow', 'شحنات تحتاج متابعة']);
+    if (can('pickup.request')) m.push(['mpick', 'طلب استلام']);
+    if (can('profile.self')) m.push(['mprof', 'بياناتي']);
+    if (can('prices.view') && canFee()) m.push(['mprices', 'أسعار الشحن']);
+    if (can('statement.view')) m.push(['macc', 'الحسابات']);
+  }
+  if (role === 'courier') {
+    if (can('pickup.see')) m.push(['cpick', 'طلبات الاستلام']);
+    if (can('cash.see')) m.push(['cash', 'التحصيل']);
+  }
+  if (role === 'sales' && can('orders.follow')) m.push(['follow', 'طلبات تحتاج متابعة']);
+  return m;
+}
+function menuForRaw(u) {
+  const home = HOME_ITEM[u.role];
+  if (!home) {
+    const m = officeItems([]);
+    if (!m.length) m.push(['dash', 'الرئيسية']);
+    return m;
+  }
+  const m = [home.slice()];
+  roleItems(u.role).forEach(function (x) { m.push(x); });
+  officeItems(OFFICE_SKIP[u.role] || [], true).forEach(function (x) { m.push(x); });
+  return m;
+}
 function menuFor(u) {
   const m = menuForRaw(u);
   if (FB_ONLINE && !m.some(x => x[0] === 'pass')) m.push(['pass', 'كلمة المرور']);
@@ -440,7 +577,7 @@ function render() {
   labelTables();
   save();
 }
-// على الهاتف تتحول الجداول إلى كروت: كل خانة تأخذ عنوان عمودها من صف العناوين
+// على الهاتف تتحول الجداول إلى بطاقات: كل خانة تأخذ عنوان عمودها من صف العناوين
 function labelTables() {
   document.querySelectorAll('#page table.tb').forEach(function (tb) {
     const rows = [].slice.call(tb.rows);
@@ -459,7 +596,7 @@ function labelTables() {
 }
 
 function stats() {
-  const o = db.orders;
+  const o = myOrders();
   let it = [];
   if (me.role === 'sales') {
     const ids = myMerchants().map(m => m.id);
@@ -469,17 +606,17 @@ function stats() {
     if (sm) {
       const mo = so.filter(x => x.merchantId === sm.id);
       const mdel = mo.filter(x => x.state === 'تم التسليم');
-      it = [['أوردرات', mo.length],
+      it = [['شحنات', mo.length],
         ['تم التسليم', mdel.length],
-        ['تحصيل متحصل', money(mdel.reduce((a, x) => a + (x.cod || 0), 0))],
-        ['شحن الشركة', money(mo.reduce((a, x) => a + (x.fee || 0), 0))]];
+        ['تحصيل متحصل', money(mdel.reduce((a, x) => a + (x.cod || 0), 0))]];
+      if (canFee()) it.push(['شحن الشركة', money(mo.reduce((a, x) => a + (x.fee || 0), 0))]);
     } else {
       const del = so.filter(x => x.state === 'تم التسليم');
       const cfg = commCfg(me);
       it = [['تجار', ids.length],
-        ['أوردرات', so.length],
+        ['شحنات', so.length],
         ['نسبة التسليم', (so.length ? Math.round(del.length * 100 / so.length) : 0) + '%']];
-      if ((Number(cfg.value) || 0) > 0) it.push(['عمولتي · ' + (cfg.mode === 'percent' ? cfg.value + '% من شحن المسلّم' : money(cfg.value) + ' لكل أوردر مسلّم'), money(salesComm(so))]);
+      if ((Number(cfg.value) || 0) > 0) it.push(['عمولتي · ' + (cfg.mode === 'percent' ? cfg.value + '% من شحن المسلّم' : money(cfg.value) + ' لكل شحنة مسلَّمة'), money(salesComm(so))]);
     }
     $('#stats').innerHTML = it.map(r => '<div class="stat"><b>' + r[1] + '</b><span>' + r[0] + '</span></div>').join('');
     return;
@@ -488,7 +625,7 @@ function stats() {
     const open = o.filter(x => x.needFollow);
     const today = now().slice(0, 10);
     it = [['طلبات مفتوحة', open.length],
-      ['اتقفلت اليوم', o.filter(x => x.followDone && String(x.followDone.ts).slice(0, 10) === today).length]];
+      ['أُغلقت اليوم', o.filter(x => x.followDone && String(x.followDone.ts).slice(0, 10) === today).length]];
     $('#stats').innerHTML = it.map(r => '<div class="stat"><b>' + r[1] + '</b><span>' + r[0] + '</span></div>').join('');
     return;
   }
@@ -498,8 +635,8 @@ function stats() {
     it = [['شحناتي', mine.length],
       ['قيد التوصيل', mine.filter(x => x.state === 'قيد التوصيل').length],
       ['تم التسليم', mine.filter(x => x.state === 'تم التسليم').length],
-      ['مرتجع', mine.filter(x => x.state === 'مرتجع' || x.state === 'قيد المرتجع').length],
-      ['الباقي لك', money(due)]];
+      ['مرتجع', mine.filter(x => x.state === 'مرتجع' || x.state === 'قيد المرتجع').length]];
+    if (canFee()) it.push(['الباقي لك', money(due)]);
   } else if (me.role === 'courier') {
     const mine = o.filter(x => x.courierId === me.id && !x.holder);
     const due = mine.filter(x => x.state === 'تم التسليم' && !x.cash).reduce((a, x) => a + x.cod, 0);
@@ -522,15 +659,15 @@ function tableMine(list) {
   if (!list.length) return '<p class="empty">لا توجد طلبات هنا.</p>';
   const mx = maxAtt();
   // الحالة بجوار البوليصة دائمًا: هي ما يبحث عنه التاجر أولًا على الهاتف
-  return '<div class="tablewrap"><table class="tb"><tr><th>البوليصة</th><th>الحالة</th><th>العميل</th><th>المحافظة</th><th>تحصيل</th><th>شحن</th><th>صافي</th><th>محاولات</th><th>آخر حركة</th><th></th></tr>' +
+  return '<div class="tablewrap"><table class="tb"><tr><th>البوليصة</th><th>الحالة</th><th>العميل</th><th>المحافظة</th><th>تحصيل</th>' + (canFee() ? '<th>شحن</th><th>صافي</th>' : '') + '<th>محاولات</th><th>آخر حركة</th><th></th></tr>' +
     list.map(o => {
       const n = attUsed(o);
       const pe = pendingEdit(o.id);
-      const pay = o.state === 'تم التسليم' ? (o.paid ? 'دُفعت أموالك' : 'فلوسك مستحقة') : '';
+      const pay = o.state === 'تم التسليم' ? (o.paid ? 'دُفعت أموالك' : 'أموالك مستحقة') : '';
       return '<tr><td class="mono">' + code(o) + '</td>' +
         '<td><span class="chip s-' + STATES.indexOf(o.state) + '">' + o.state + '</span>' +
-        (pe ? '<i class="sub2 pending">مستني موافقة</i>' : (pay ? '<i class="sub2">' + pay + '</i>' : '')) + '</td>' +
-        '<td>' + o.cust.name + '</td><td>' + o.cust.gov + '</td><td>' + money(o.cod) + '</td><td>' + money(o.fee) + '</td><td>' + money((o.cod || 0) - (o.fee || 0)) + '</td>' +
+        (pe ? '<i class="sub2 pending">بانتظار الموافقة</i>' : (pay ? '<i class="sub2">' + pay + '</i>' : '')) + '</td>' +
+        '<td>' + o.cust.name + '</td><td>' + o.cust.gov + '</td><td>' + money(o.cod) + '</td>' + (canFee() ? '<td>' + money(o.fee) + '</td><td>' + money((o.cod || 0) - (o.fee || 0)) + '</td>' : '') +
         '<td class="mono">' + (n ? n + ' من ' + mx : '0') + '</td>' +
         '<td class="mono">' + lastMove(o) + '</td>' +
         '<td><button class="mini" data-open="' + o.id + '">التفاصيل</button></td></tr>';
@@ -543,17 +680,17 @@ function tableSales(list) {
   return list.map(o => {
     const n = attUsed(o);
     return '<div class="card"><h3>' + code(o) + ' — ' + o.cust.name + '</h3>' +
-      '<p>' + (o.courierId ? 'مع ' + userName(o.courierId) : 'من غير مندوب') +
+      '<p>' + (o.courierId ? 'مع ' + userName(o.courierId) : 'بدون مندوب') +
       ' · محاولات ' + (n ? n + ' من ' + mx : '0') + ' · ' + lastMove(o) + '</p>' +
       '<p>' + o.cust.phone + (o.cust.phone2 ? ' / ' + o.cust.phone2 : '') + ' · ' + addrFull(o.cust) + '</p>' +
       (o.reason ? '<p class="bad2">سبب المرتجع: ' + o.reason + '</p>' : '') +
       '<div class="row"><span class="chip s-' + STATES.indexOf(o.state) + '">' + o.state + '</span>' +
-      '<span class="chip">واقف عند: ' + stageOf(o) + '</span>' +
+      '<span class="chip">الموضع الحالي: ' + stageOf(o) + '</span>' +
       (o.needFollow ? '<span class="chip s-4">متابعة مطلوبة</span>' : followDoneChip(o)) +
       '<button class="mini" data-open="' + o.id + '">فتح</button>' +
       (o.needFollow
         ? '<button class="mini" data-followdone="' + o.id + '">خلصت المتابعة</button>'
-        : '<button class="mini" data-follow="' + o.id + '">محتاج متابعة</button>') +
+        : '<button class="mini" data-follow="' + o.id + '">يحتاج متابعة</button>') +
       '</div>' +
       (o.needFollow && o.needFollow.note ? '<p class="hint">الملاحظة: ' + o.needFollow.note + '</p>' : '') +
       (db.followFor === o.id ? flagForm(o) : '') +
@@ -564,16 +701,15 @@ function table(list, pick) {
   if (!list.length) return '<p class="empty">لا توجد بيانات بعد.</p>';
   const cap = Number(db.limitN) || 60;
   const shown = list.length > cap ? list.slice(0, cap) : list;
-  const head = '<tr><th>البوليصة</th><th>التاجر</th><th>المستلم</th><th>المحافظة</th><th>التحصيل</th><th>الحالة</th><th>المندوب</th><th>آخر حركة</th><th></th>' +
-    (pick ? '<th>اختار للطباعة</th>' : '') + '</tr>';
+  const head = '<tr>' + (pick ? '<th class="pickcol">تحديد</th>' : '') + '<th>البوليصة</th><th>التاجر</th><th>المستلم</th><th>المحافظة</th><th>التحصيل</th><th>الحالة</th><th>المندوب</th><th>آخر حركة</th><th></th></tr>';
   const body = shown.map(o =>
-    '<tr><td class="mono">' + code(o) + (searchQ ? '<span class="mchip">' + matchField(o, searchQ) + '</span>' : '') + '</td><td>' + userName(o.merchantId) + '</td><td>' + o.cust.name + '</td><td>' + o.cust.gov + '</td><td>' + money(o.cod) + '</td>' +
+    '<tr>' + (pick ? '<td class="pickcell"><input type="checkbox" class="pick" data-pickgrp="ship" data-wpick="' + o.id + '"></td>' : '') + '<td class="mono">' + code(o) + (searchQ ? '<span class="mchip">' + matchField(o, searchQ) + '</span>' : '') + '</td><td>' + userName(o.merchantId) + '</td><td>' + o.cust.name + '</td><td>' + o.cust.gov + '</td><td>' + money(o.cod) + '</td>' +
     '<td><span class="chip s-' + STATES.indexOf(o.state) + '">' + o.state + '</span>' + (o.needFollow ? '<i class="sub2 pending">متابعة مبيعات</i>' : '') + '</td><td>' + (o.courierId ? userName(o.courierId) : '—') + '</td>' +
     '<td class="mono">' + lastMove(o) + '</td>' +
     '<td><button class="mini" data-open="' + o.id + '">فتح</button>' +
     (me.role === 'manager' || me.role === 'staff' ? '<button class="mini" data-print="' + o.id + '">طباعة</button>' : '') +
-    (canEditOrder(o) ? '<button class="pen" data-open="' + o.id + '" title="تعديل حالة الأوردر">✎</button>' : '') +
-    '</td>' + (pick ? '<td><input type="checkbox" class="pick" data-wpick="' + o.id + '"></td>' : '') + '</tr>'
+    (canEditOrder(o) ? '<button class="pen" data-open="' + o.id + '" title="تعديل حالة الشحنة">✎</button>' : '') +
+    '</td></tr>'
   ).join('');
   return '<div class="tablewrap"><table class="tb">' + head + body + '</table></div>' +
     (list.length > cap
@@ -585,24 +721,45 @@ function table(list, pick) {
 function kv(l, v) { return '<div class="kv"><span>' + l + '</span><b>' + v + '</b></div>'; }
 
 function dayOf(ts) { return String(ts || '').slice(0, 10); }
+// نص الحركة الذي يُكتب عند استلام التحصيل — الشكل الحالي والشكل الأقدم
+function cashInHit(t) {
+  const s = String(t || '');
+  return s.indexOf('تم استلام التحصيل') === 0 || s.indexOf('تم استلام مبلغ التحصيل') === 0;
+}
 function lastTs(o, prefix) {
   const h = o.hist.filter(x => String(x.text || '').indexOf(prefix) === 0);
   return h.length ? h[h.length - 1].ts : '';
 }
 function csvText(list) {
-  const rows = [['البوليصة', 'الحالة', 'التاجر', 'العميل', 'الموبايل', 'المحافظة', 'العنوان', 'المبلغ المطلوب', 'سعر الشحن', 'صافي التاجر', 'المندوب', 'الفرع', 'تاريخ الرفع', 'تاريخ التسليم', 'تحصيل اتسلم', 'مستحقات اتدفعت', 'محاولات', 'العهدة مع']];
-  (list || db.orders).forEach(o => rows.push([code(o), o.state, userName(o.merchantId), o.cust.name, o.cust.phone + (o.cust.phone2 ? ' / ' + o.cust.phone2 : ''), o.cust.gov, addrRest(o.cust),
-    o.cod || 0, o.fee || 0, (o.cod || 0) - (o.fee || 0), o.courierId ? userName(o.courierId) : '', brName(o.branchId),
-    dayOf((o.hist[0] || {}).ts), dayOf(lastTs(o, 'تم التسليم')), o.cash ? 'نعم' : 'لأ', o.paid ? 'نعم' : 'لأ', (o.attempts || []).length,
-    o.holder ? userName(o.holder) : (o.courierId ? userName(o.courierId) : '')]));
+  const fv = canFee();
+  const head = ['البوليصة', 'الحالة', 'التاجر', 'العميل', 'الهاتف', 'المحافظة', 'العنوان', 'المبلغ المطلوب'];
+  if (fv) head.push('سعر الشحن', 'صافي التاجر');
+  head.push('المندوب', 'الفرع', 'تاريخ الرفع', 'تاريخ التسليم', 'تم التحصيل', 'مستحقات دُفعت', 'محاولات', 'العهدة مع');
+  const rows = [head];
+  (list || db.orders).forEach(o => {
+    const r = [code(o), o.state, userName(o.merchantId), o.cust.name, o.cust.phone + (o.cust.phone2 ? ' / ' + o.cust.phone2 : ''), o.cust.gov, addrRest(o.cust), o.cod || 0];
+    if (fv) r.push(o.fee || 0, (o.cod || 0) - (o.fee || 0));
+    r.push(o.courierId ? userName(o.courierId) : '', brName(o.branchId),
+      dayOf((o.hist[0] || {}).ts), dayOf(lastTs(o, 'تم التسليم')), o.cash ? 'نعم' : 'لا', o.paid ? 'نعم' : 'لا', (o.attempts || []).length,
+      o.holder ? userName(o.holder) : (o.cash ? 'الشركة' : (o.courierId ? userName(o.courierId) : '')));
+    rows.push(r);
+  });
   return rows.map(r => r.map(v => '"' + String(v === null || v === undefined ? '' : v).replace(/"/g, '""') + '"').join(',')).join('\r\n');
 }
-// ملف التاجر: أوردراته هو بس، من غير أسماء مندوبين أو فروع أو حركة داخلية
+// ملف التاجر: طلباته فقط، دون أسماء مندوبين أو فروع أو حركة داخلية
 function csvMine(list) {
-  const rows = [['البوليصة', 'الحالة', 'العميل', 'الموبايل', 'المحافظة', 'العنوان', 'المبلغ المطلوب', 'سعر الشحن', 'صافي التاجر', 'تاريخ الرفع', 'تاريخ التسليم', 'محاولات', 'سبب المرتجع', 'فلوسك']];
-  (list || []).forEach(o => rows.push([code(o), o.state, o.cust.name, o.cust.phone + (o.cust.phone2 ? ' / ' + o.cust.phone2 : ''), o.cust.gov, addrRest(o.cust),
-    o.cod || 0, o.fee || 0, (o.cod || 0) - (o.fee || 0), dayOf((o.hist[0] || {}).ts), dayOf(lastTs(o, 'تم التسليم')),
-    (o.attempts || []).length, o.reason || '', o.state !== 'تم التسليم' ? '' : (o.paid ? 'دُفعت' : 'مستحقة')]));
+  const fv = canFee();
+  const head = ['البوليصة', 'الحالة', 'العميل', 'الهاتف', 'المحافظة', 'العنوان', 'المبلغ المطلوب'];
+  if (fv) head.push('سعر الشحن', 'صافي التاجر');
+  head.push('تاريخ الرفع', 'تاريخ التسليم', 'محاولات', 'سبب المرتجع', 'أموالك');
+  const rows = [head];
+  (list || []).forEach(o => {
+    const r = [code(o), o.state, o.cust.name, o.cust.phone + (o.cust.phone2 ? ' / ' + o.cust.phone2 : ''), o.cust.gov, addrRest(o.cust), o.cod || 0];
+    if (fv) r.push(o.fee || 0, (o.cod || 0) - (o.fee || 0));
+    r.push(dayOf((o.hist[0] || {}).ts), dayOf(lastTs(o, 'تم التسليم')),
+      (o.attempts || []).length, o.reason || '', o.state !== 'تم التسليم' ? '' : (o.paid ? 'دُفعت' : 'مستحقة'));
+    rows.push(r);
+  });
   return rows.map(r => r.map(v => '"' + String(v === null || v === undefined ? '' : v).replace(/"/g, '""') + '"').join(',')).join('\r\n');
 }
 function csvCell(v) { return '"' + String(v === null || v === undefined ? '' : v).replace(/"/g, '""') + '"'; }
@@ -623,9 +780,18 @@ function parseCsv(text) {
   if (cur !== '' || row.length) { row.push(cur); out.push(row); }
   return out.filter(r => r.some(x => String(x).trim() !== ''));
 }
-const IMP_COLS = ['التاجر', 'اسم العميل', 'موبايل العميل', 'موبايل ٢', 'المحافظة', 'المنطقة', 'العنوان', 'المبلغ المطلوب', 'سعر الشحن'];
+// أعمدة ملف الاستيراد: الأسماء الحالية أولًا، والأسماء القديمة مقبولة حتى تعمل ملفات التجار السابقة
+const IMP_COLS = ['التاجر', 'اسم العميل', 'هاتف العميل', 'هاتف 2', 'المحافظة', 'المنطقة', 'العنوان', 'المبلغ المطلوب', 'سعر الشحن', 'وصف المنتج'];
+const IMP_ALIAS = {
+  'اسم العميل': ['اسم العميل', 'العميل'],
+  'هاتف العميل': ['هاتف العميل', 'الهاتف', 'هاتف', 'موبايل العميل', 'الموبايل', 'موبايل'],
+  'هاتف 2': ['هاتف 2', 'هاتف ٢', 'موبايل 2', 'موبايل ٢'],
+  'المنطقة': ['المنطقة', 'منطقة العميل']
+};
+// سطر المثال في القالب يبدأ بكلمة «مثال» ولا يُستورد أبدًا
+const IMP_EXAMPLE = 'مثال (احذف هذا السطر)';
 function templateCsv() {
-  return [csvLine(IMP_COLS), csvLine(['نور ستور', 'محمد علي', '01012345678', '', 'القاهرة', 'مدينة نصر', 'شارع عباس العقاد', '350', ''])].join('\r\n');
+  return [csvLine(IMP_COLS), csvLine([IMP_EXAMPLE, 'عميل تجريبي', '01000000000', '', 'القاهرة', 'مدينة نصر', 'شارع المثال - عمارة 1', '350', '', 'طقم أواني 12 قطعة'])].join('\r\n');
 }
 function downloadText(name, text) {
   try {
@@ -637,40 +803,49 @@ function downloadText(name, text) {
     if (a.remove) a.remove();
   } catch (err) { alert('التنزيل غير متاح هنا. افتح الملف في متصفح.'); }
 }
+function impExampleRow(r) {
+  return String((r && r[0]) || '').trim().indexOf('مثال') === 0;
+}
 function impParse(text) {
   const rows = parseCsv(text);
-  if (!rows.length) return { items: [], bad: 0, error: 'الملف فاضي.' };
+  if (!rows.length) return { items: [], bad: 0, skipped: 0, error: 'الملف فارغ.' };
   const head = rows[0].map(h => String(h).trim());
   const idx = {};
-  IMP_COLS.forEach(c => { idx[c] = head.indexOf(c); });
-  if (idx['اسم العميل'] < 0) idx['اسم العميل'] = head.indexOf('العميل');
-  if (idx['موبايل العميل'] < 0) idx['موبايل العميل'] = head.indexOf('الموبايل');
-  const missing = ['التاجر', 'اسم العميل', 'موبايل العميل', 'المحافظة', 'العنوان', 'المبلغ المطلوب'].filter(c => idx[c] < 0);
-  if (missing.length) return { items: [], bad: 0, error: 'الملف ناقص أعمدة: ' + missing.join('، ') };
-  const items = rows.slice(1).map((r, i) => {
+  IMP_COLS.forEach(c => {
+    idx[c] = -1;
+    (IMP_ALIAS[c] || [c]).forEach(n => {
+      if (idx[c] < 0) { const j = head.indexOf(n); if (j >= 0) idx[c] = j; }
+    });
+  });
+  const missing = ['التاجر', 'اسم العميل', 'هاتف العميل', 'المحافظة', 'العنوان', 'المبلغ المطلوب'].filter(c => idx[c] < 0);
+  if (missing.length) return { items: [], bad: 0, skipped: 0, error: 'الملف ناقص أعمدة: ' + missing.join('، ') };
+  const items = [];
+  let skipped = 0;
+  rows.slice(1).forEach((r, i) => {
+    if (impExampleRow(r)) { skipped++; return; }
     const g = c => (idx[c] >= 0 ? String(r[idx[c]] === undefined || r[idx[c]] === null ? '' : r[idx[c]]).trim() : '');
     const merchantName = g('التاجر');
-    const name = g('اسم العميل'), phone = g('موبايل العميل'), phone2 = g('موبايل ٢'), gov = g('المحافظة'), area = g('المنطقة'), addr = g('العنوان');
+    const name = g('اسم العميل'), phone = g('هاتف العميل'), phone2 = g('هاتف 2'), gov = g('المحافظة'), area = g('المنطقة'), addr = g('العنوان');
     const mu = db.users.find(u => u.role === 'merchant' && (u.name === merchantName || u.user === merchantName));
+    const desc = g('وصف المنتج');
     const cod = Number(String(g('المبلغ المطلوب')).replace(/[^\d.]/g, ''));
     let fee = Number(String(g('سعر الشحن')).replace(/[^\d.]/g, ''));
     const errs = [];
-    if (!merchantName) errs.push('التاجر فاضي');
+    if (!merchantName) errs.push('التاجر فارغ');
     else if (!mu) errs.push('تاجر غير معروف: ' + merchantName);
-    if (!name) errs.push('اسم العميل فاضي');
-    if (!phoneOk(phone)) errs.push('رقم الموبايل غير صحيح (11 رقمًا ويبدأ بـ 01)');
-    if (phone2 && !phoneOk(phone2)) errs.push('رقم الموبايل الثاني غير صحيح (11 رقمًا ويبدأ بـ 01)');
-    if (!gov) errs.push('المحافظة فاضية');
+    if (!name) errs.push('اسم العميل فارغ');
+    if (!phoneOk(phone)) errs.push('رقم الهاتف غير صحيح (11 رقمًا ويبدأ بـ 01)');
+    if (phone2 && !phoneOk(phone2)) errs.push('رقم الهاتف الثاني غير صحيح (11 رقمًا ويبدأ بـ 01)');
+    if (!gov) errs.push('المحافظة فارغة');
     else if (GOVS.indexOf(gov) < 0) errs.push('محافظة غير معروفة: ' + gov);
-    if (!addr) errs.push('العنوان فاضي');
-    if (!(cod > 0)) errs.push('المبلغ المطلوب لازم يكون رقم أكبر من صفر');
+    if (!addr) errs.push('العنوان فارغ');
+    if (!(cod > 0)) errs.push('المبلغ المطلوب يجب أن يكون رقمًا أكبر من صفر');
     if (!(fee > 0) && mu) fee = feeFor(mu.id, gov);
     if (!(fee > 0)) errs.push('لا يوجد سعر شحن لهذه المحافظة: اكتب سعر الشحن أو اضبط قائمة أسعار التاجر');
-    return { line: i + 2, merchantId: mu ? mu.id : 0, merchant: merchantName, name: name, phone: normPhone(phone), phone2: normPhone(phone2), gov: gov, area: area, addr: addr, cod: cod, fee: fee, errs: errs };
+    items.push({ line: i + 2, merchantId: mu ? mu.id : 0, merchant: merchantName, name: name, phone: normPhone(phone), phone2: normPhone(phone2), gov: gov, area: area, addr: addr, desc: desc, cod: cod, fee: fee, errs: errs });
   });
-  return { items: items, bad: items.filter(x => x.errs.length).length, error: '' };
+  return { items: items, bad: items.filter(x => x.errs.length).length, skipped: skipped, error: '' };
 }
-
 function downloadCsv(list, name) {
   try {
     const blob = new Blob(['\ufeff' + csvText(list)], { type: 'text/csv;charset=utf-8' });
@@ -686,26 +861,28 @@ function wbTopHtml() {
   const lg = db.settings && db.settings.logo;
   return '<div class="wb-top">' + (lg ? '<img src="' + lg + '" alt="" class="wb-img">' : (brandMark('wbmark') + brandWord())) + '</div>';
 }
-function wbBox(title, lines, rows, totals) {
+function wbBox(title, lines, rows, totals, cols) {
+  const cs = cols || (canFee() ? ['البوليصة', 'العميل', 'تحصيل', 'شحن', 'صافي'] : ['البوليصة', 'العميل', 'تحصيل']);
   return '<div class="wb">' + wbTopHtml() + '<h2>' + title + '</h2>' +
     lines.map(l => '<div class="row"><span>' + l[0] + '</span><span>' + l[1] + '</span></div>').join('') +
-    (rows.length ? '<table class="wbt"><tr><th>البوليصة</th><th>العميل</th><th>تحصيل</th><th>شحن</th><th>صافي</th></tr>' +
-      rows.map(r => '<tr><td>' + r[0] + '</td><td>' + r[1] + '</td><td>' + r[2] + '</td><td>' + r[3] + '</td><td>' + r[4] + '</td></tr>').join('') +
+    (rows.length ? '<table class="wbt"><tr>' + cs.map(c => '<th>' + c + '</th>').join('') + '</tr>' +
+      rows.map(r => '<tr>' + cs.map((c, i) => '<td>' + (r[i] === undefined || r[i] === null || r[i] === '' ? '—' : r[i]) + '</td>').join('') + '</tr>').join('') +
       '</table>' : '<p>لا توجد حركة.</p>') +
     (totals || []).map(t => '<div class="row big2"><span>' + t[0] + '</span><span>' + t[1] + '</span></div>').join('') +
     '<p class="wbfoot">' + wbCompany() + ' · اطبع في ' + now() + '</p></div>';
 }
 function printMerchantStatement(id) {
   const u = db.users.find(x => x.id === id) || {};
-  const done = db.orders.filter(x => x.merchantId === id && x.state === 'تم التسليم');
-  const rets = db.orders.filter(x => x.merchantId === id && (x.state === 'مرتجع' || x.state === 'قيد المرتجع'));
+  const done = myOrders().filter(x => x.merchantId === id && x.state === 'تم التسليم');
+  const rets = myOrders().filter(x => x.merchantId === id && (x.state === 'مرتجع' || x.state === 'قيد المرتجع'));
   const gross = done.reduce((a, x) => a + (x.cod || 0), 0);
   const fees = done.reduce((a, x) => a + (x.fee || 0), 0);
   const paid = done.filter(x => x.paid).reduce((a, x) => a + (x.cod || 0) - (x.fee || 0), 0);
-  const rows = done.map(x => [code(x), x.cust.name, money(x.cod), money(x.fee), money((x.cod || 0) - (x.fee || 0))]);
-  rets.forEach(x => rows.push([code(x), x.cust.name + ' (مرتجع)', '—', '—', '—']));
-  $('#printArea').innerHTML = wbBox('كشف حساب تاجر', [['التاجر', u.name || '—'], ['الموبايل', u.phone || '—'], ['الشحنات المسلمة', String(done.length)], ['المرتجعات', String(rets.length)]],
-    rows, [['إجمالي التحصيل', money(gross)], ['سعر الشحن', money(fees)], ['المدفوع لك', money(paid)], ['الباقي لك', money(gross - fees - paid)]]);
+  const fv = canFee();
+  const rows = done.map(x => fv ? [code(x), x.cust.name, money(x.cod), money(x.fee), money((x.cod || 0) - (x.fee || 0))] : [code(x), x.cust.name, money(x.cod)]);
+  rets.forEach(x => rows.push(fv ? [code(x), x.cust.name + ' (مرتجع)', '—', '—', '—'] : [code(x), x.cust.name + ' (مرتجع)', '—']));
+  $('#printArea').innerHTML = wbBox('كشف حساب تاجر', [['التاجر', u.name || '—'], ['الهاتف', u.phone || '—'], ['الشحنات المسلمة', String(done.length)], ['المرتجعات', String(rets.length)]],
+    rows, fv ? [['إجمالي التحصيل', money(gross)], ['سعر الشحن', money(fees)], ['المدفوع لك', money(paid)], ['الباقي لك', money(gross - fees - paid)]] : [['إجمالي التحصيل', money(gross)]]);
   window.print();
 }
 /* ===== بوليصة العميل: تصميم واحد — نصفين + ملاحظات ===== */
@@ -746,7 +923,7 @@ function wbBrandBox() {
     ? '<img src="' + db.settings.logo + '" alt="" class="monoimg">'
     : (wbMonoMark('wbmark') + wbMonoWord())) + '</div>';
 }
-// شكل النيزك: نفس جسم اللوجو (نفس نصف القطر) ونفس بناء الذيل، بس الذيل مقصور
+// شكل النيزك: نفس جسم اللوجو (نفس نصف القطر) ونفس بناء الذيل، لكن الذيل مقصور
 // حتى يأخذ الجسم ثلثي الصف وتظهر القيمة داخله — المسار الأصلي حرفيًا ما زال في العلامة أعلاه
 const COMET_D = 'M48 0a20 20 0 1 1 0 40C32.7 40 14.7 29.4 0 20 14.7 10.6 32.7 0 48 0z';
 function wbCometSvg() {
@@ -767,7 +944,7 @@ function wbX(o) {
     '<div class="wbx-top">' +
       '<div class="wbx-cod"><span>المطلوب تحصيله</span><b>' + money(o.cod) + '</b></div>' +
       wbBrandBox() +
-      '<div class="wbx-no"><span>رقم الأوردر</span><b>' + code(o) + '</b></div>' +
+      '<div class="wbx-no"><span>رقم الشحنة</span><b>' + code(o) + '</b></div>' +
     '</div>' +
     '<div class="wbx-halves">' +
       '<div class="wbx-col">' +
@@ -847,7 +1024,10 @@ function printRecon() {
   const holders = holdersWithCustody();
   const courierCash = couriers.reduce((a, u) => a + cashOf(courierOpen(u.id)), 0);
   const holderCash = holders.reduce((a, hd) => a + cashOf(hd.list), 0);
-  const dueAll = db.orders.filter(x => x.state === 'تم التسليم' && !x.paid).reduce((a, x) => a + (x.cod || 0) - (x.fee || 0), 0);
+  const remitOn = !!(db.settings && db.settings.requireRemit);
+  const unpaid = myOrders().filter(x => x.state === 'تم التسليم' && !x.paid);
+  const dueReady = unpaid.filter(x => x.cash || !remitOn).reduce((a, x) => a + (x.cod || 0) - (x.fee || 0), 0);
+  const duePending = unpaid.filter(x => !x.cash && remitOn).reduce((a, x) => a + (x.cod || 0) - (x.fee || 0), 0);
   const commOwed = couriers.reduce((a, u) => a + courierOwed(u.id), 0);
   $('#printArea').innerHTML = '<div class="wb">' + wbTopHtml() + '<h2>ورقة مطابقة مالية</h2>' +
     '<div class="row"><span>التاريخ</span><span>' + now() + '</span></div>' +
@@ -860,7 +1040,8 @@ function printRecon() {
     holders.map(hd => '<div class="row"><span>عهدة ' + hd.u.name + '</span><span>' + money(cashOf(hd.list)) + '</span></div>').join('') +
     '<div class="row big2"><span>إجمالي مع المندوبين</span><span>' + money(courierCash) + '</span></div>' +
     '<div class="row big2"><span>إجمالي مع الموظفين</span><span>' + money(holderCash) + '</span></div>' +
-    '<div class="row big2"><span>مستحقات التجار</span><span>' + money(dueAll) + '</span></div>' +
+    (canFee() ? '<div class="row big2"><span>مستحقات التجار (جاهزة للدفع)</span><span>' + money(dueReady) + '</span></div>' +
+    '<div class="row big2"><span>مستحقات بانتظار تحصيل المندوب</span><span>' + money(duePending) + '</span></div>' : '') +
     '<div class="row big2"><span>عمولات مستحقة للمندوبين</span><span>' + money(commOwed) + '</span></div>' +
     '<p class="wbfoot">' + wbCompany() + ' · اطبع في ' + now() + '</p></div>';
   window.print();
@@ -871,22 +1052,22 @@ function printSettle() {
   const u = db.users.find(x => x.id === ls.merchantId) || {};
   const rows = ls.ids.map(id => db.orders.find(x => x.id === id)).filter(Boolean);
   $('#printArea').innerHTML = wbBox('إيصال تسوية تاجر',
-    [['التاجر', u.name || '—'], ['الموبايل', u.phone || '—'], ['التاريخ', ls.ts], ['من دفع', ls.by], ['عدد الأوردرات', String(ls.count)]],
-    rows.map(x => [code(x), x.cust.name, money(x.cod), money(x.fee), money((x.cod || 0) - (x.fee || 0))]),
-    [['الإجمالي المدفوع', money(ls.total)]]);
+    [['التاجر', u.name || '—'], ['الهاتف', u.phone || '—'], ['التاريخ', ls.ts], ['من دفع', ls.by], ['عدد الشحنات', String(ls.count)]],
+    rows.map(x => canFee() ? [code(x), x.cust.name, money(x.cod), money(x.fee), money((x.cod || 0) - (x.fee || 0))] : [code(x), x.cust.name, money(x.cod)]),
+    canFee() ? [['الإجمالي المدفوع', money(ls.total)]] : []);
   window.print();
 }
 function printCustody(id) {
   const u = db.users.find(x => x.id === id) || {};
-  const list = db.orders.filter(x => x.holder === id);
+  const list = myOrders().filter(x => x.holder === id);
   const rows = list.map(x => [code(x), x.cust.name, x.state, money(x.state === 'تم التسليم' && !x.cash ? x.cod : 0)]);
   $('#printArea').innerHTML = wbBox('كشف عهدة موظف', [['الموظف', u.name || '—'], ['عدد الشحنات', String(list.length)]],
-    rows, [['إجمالي التحصيل', money(cashOf(list))]]);
+    rows, [['إجمالي التحصيل', money(cashOf(list))]], ['البوليصة', 'العميل', 'الحالة', 'تحصيل']);
   window.print();
 }
 function printCourierSettlement(id) {
   const u = db.users.find(x => x.id === id) || {};
-  const mine = db.orders.filter(x => x.courierId === id && x.state === 'تم التسليم');
+  const mine = myOrders().filter(x => x.courierId === id && x.state === 'تم التسليم');
   const held = mine.filter(x => !x.cash), done = mine.filter(x => x.cash);
   const rows = held.map(x => [code(x), x.cust.name, money(x.cod), money(commFor(u, x.cod)), 'معه']).concat(done.map(x => [code(x), x.cust.name, money(x.cod), money(commFor(u, x.cod)), 'استُلم']));
   $('#printArea').innerHTML = wbBox('كشف تحصيل مندوب', [['المندوب', u.name || '—'], ['مسلم', String(mine.length)]],
@@ -909,6 +1090,21 @@ function can(k) {
   if (me.role === 'manager') return true;
   return permsOf(me).indexOf(k) >= 0;
 }
+// أسعار الشحن: يراها المالك دائمًا، ومن يملك fee.view — بما فيهم التجار.
+function feeVisible(u) {
+  u = u || me;
+  if (!u) return false;
+  if (isOwnerUser(u)) return true;
+  return (permsOf(u) || []).indexOf('fee.view') >= 0;
+}
+function canFee() { return feeVisible(me); }
+// نص حركة فيه مبلغ شحن: يُقنَّع لمن لا يرى الأسعار
+function maskFeeText(t) {
+  const s = String(t || '');
+  if (canFee()) return s;
+  if (!/سعر الشحن|بمبلغ|مستحقات التاجر|شحن مخصص|تسوية تاجر/.test(s)) return s;
+  return s.replace(/[\d,]+(?:\.\d+)?\s*ج\.م/g, '—');
+}
 // مندوب المبيعات: لكل تاجر مندوب واحد، والمندوب بيشوف تجاره هو بس
 function salesOwns(o) {
   if (!me) return false;
@@ -928,11 +1124,11 @@ function salesComm(list) {
   if (!v) return 0;
   return cfg.mode === 'percent' ? Math.round(del.reduce((a, x) => a + (x.fee || 0), 0) * v / 100) : v * del.length;
 }
-// الأوردر واقف عند مين في الدورة
+// موضع الطلب الحالي في الدورة
 function stageOf(o) {
-  if (o.state === 'مرفوع') return 'مستني المخزن';
+  if (o.state === 'مرفوع') return 'بانتظار المخزن';
   if (o.state === 'في المخزن') return 'في المخزن';
-  if (o.state === 'قيد التوصيل') return o.courierId ? 'مع المندوب' : 'من غير مندوب';
+  if (o.state === 'قيد التوصيل') return o.courierId ? 'مع المندوب' : 'بدون مندوب';
   if (o.state === 'قيد المرتجع') return 'مرتجع في الطريق';
   if (o.state === 'مرتجع') return 'مرتجع للتاجر';
   return 'خلص';
@@ -984,11 +1180,11 @@ function printOwnerReport() {
   $('#printArea').innerHTML = '<div class="wb">' + wbTopHtml() + '<h2>تقرير المالك — ' + s2.today + '</h2>' +
     box('بوالص جديدة اليوم', String(s2.newToday.length)) +
     box('تسليمات اليوم', String(s2.delivToday.length)) +
-    box('تحصيل اتسلم اليوم', money(s2.cashToday)) +
-    box('ربح الشركة اليوم', money(s2.profitToday)) +
-    box('شحن محصّل الشهر', money(s2.feeMonth)) +
+    box('المُحصَّل اليوم', money(s2.cashToday)) +
+    (canFee() ? box('ربح الشركة اليوم', money(s2.profitToday)) +
+      box('شحن محصّل الشهر', money(s2.feeMonth)) : '') +
     box('عمولات المندوبين الشهر', money(s2.commMonth)) +
-    '<div class="row big2"><span>ربح الشركة الشهر</span><span>' + money(s2.profitMonth) + '</span></div>' +
+    (canFee() ? '<div class="row big2"><span>ربح الشركة الشهر</span><span>' + money(s2.profitMonth) + '</span></div>' : '') +
     '<h2 style="margin-top:8mm">أداء المندوبين</h2>' +
     '<table class="wbt"><tr><th>المندوب</th><th>مسلّم الشهر</th><th>مرتجع</th><th>محاولات</th><th>معه الآن</th><th>عمولته</th></tr>' + courierRows + '</table>' +
     '<p class="wbfoot">' + wbCompany() + ' · اطبع في ' + now() + '</p></div>';
@@ -1000,31 +1196,31 @@ function alertDefs() {
   const held = o.filter(x => x.state === 'تم التسليم' && !x.cash && !x.holder);
   db.users.filter(u => u.role === 'courier').forEach(u => {
     const sum = held.filter(x => x.courierId === u.id).reduce((a, x) => a + (x.cod || 0), 0);
-    if (sum > 0 && !u.on) out.push({ key: 'closedcourier:' + u.id, level: 'warn', text: 'فلوس مع مندوب مقفول: ' + u.name + ' معه ' + money(sum) });
+    if (sum > 0 && !u.on) out.push({ key: 'closedcourier:' + u.id, level: 'warn', text: 'مبالغ مع مندوب موقوف: ' + u.name + ' معه ' + money(sum) });
     else if (sum > 0 && sum > courierMax(u)) out.push({ key: 'overlimit:' + u.id, level: 'warn', text: 'المندوب ' + u.name + ' معه ' + money(sum) + '، فوق حده الأقصى ' + money(courierMax(u)) });
 
   });
   const noCourier = o.filter(x => x.state === 'قيد التوصيل' && !x.courierId);
   if (noCourier.length) out.push({ key: 'nocourier', level: 'warn', text: cnt(noCourier.length, 'شحنة', 'شحنتين', 'شحنات') + ' خرجت للتوصيل من غير مندوب' });
   const retWait = o.filter(x => x.state === 'قيد المرتجع');
-  if (retWait.length) out.push({ key: 'retwait', level: 'info', text: cnt(retWait.length, 'مرتجع', 'مرتجعين', 'مرتجعات') + ' مستني استلام المخزن' });
+  if (retWait.length) out.push({ key: 'retwait', level: 'info', text: cnt(retWait.length, 'مرتجع', 'مرتجعين', 'مرتجعات') + ' بانتظار استلام المخزن' });
   const retHold = o.filter(x => x.state === 'مرتجع' && !x.toMerchant);
-  if (retHold.length) out.push({ key: 'rethold', level: 'info', text: cnt(retHold.length, 'مرتجع', 'مرتجعين', 'مرتجعات') + ' في المخزن مستني يرجع للتاجر' });
+  if (retHold.length) out.push({ key: 'rethold', level: 'info', text: cnt(retHold.length, 'مرتجع', 'مرتجعين', 'مرتجعات') + ' في المخزن بانتظار الإرجاع إلى التاجر' });
   const slow = o.filter(x => x.state === 'قيد التوصيل' && daysSince((x.hist[x.hist.length - 1] || {}).ts) >= 3);
-  if (slow.length) out.push({ key: 'slow', level: 'warn', text: cnt(slow.length, 'شحنة', 'شحنتين', 'شحنات') + ' قيد التوصيل من 3 أيام أو أكتر' });
+  if (slow.length) out.push({ key: 'slow', level: 'warn', text: cnt(slow.length, 'شحنة', 'شحنتين', 'شحنات') + ' قيد التوصيل منذ 3 أيام أو أكثر' });
   const stuck = o.filter(x => (x.state === 'مرفوع' || x.state === 'في المخزن') && daysSince((x.hist[x.hist.length - 1] || {}).ts) >= 2);
-  if (stuck.length) out.push({ key: 'stuck', level: 'warn', text: cnt(stuck.length, 'شحنة', 'شحنتين', 'شحنات') + ' واقفة من غير حركة أكتر من يومين' });
+  if (stuck.length) out.push({ key: 'stuck', level: 'warn', text: cnt(stuck.length, 'شحنة', 'شحنتين', 'شحنات') + ' متوقفة دون حركة أكثر من يومين' });
   const dueList = db.users.filter(u => u.role === 'merchant').map(u => ({
     u: u,
     due: o.filter(x => x.merchantId === u.id && x.state === 'تم التسليم' && !x.paid).reduce((a, x) => a + (x.cod || 0) - (x.fee || 0), 0)
   })).filter(r => r.due > 0);
-  if (dueList.length) out.push({ key: 'dues', level: 'info', text: cnt(dueList.length, 'تاجر', 'تاجرين', 'تجار') + (dueList.length === 1 ? ' له مستحقات' : ' لهم مستحقات') + '، إجمالي ' + money(dueList.reduce((a, r) => a + r.due, 0)) });
+  if (dueList.length) out.push({ key: 'dues', level: 'info', text: cnt(dueList.length, 'تاجر', 'تاجرين', 'تجار') + (dueList.length === 1 ? ' له مستحقات' : ' لهم مستحقات') + (canFee() ? '، إجمالي ' + money(dueList.reduce((a, r) => a + r.due, 0)) : '') });
   const owedTotal = db.users.filter(u => u.role === 'courier').reduce((a, u) => a + courierOwed(u.id), 0);
   if (owedTotal > 0) out.push({ key: 'commowed', level: 'info', text: 'عمولات مستحقة للمندوبين: ' + money(owedTotal) });
   const pendEdits = pendingEdits();
-  if (pendEdits.length) out.push({ key: 'edits', level: 'warn', go: 'edits', goText: 'اعرض الطلبات', need: 'edits.approve', text: cnt(pendEdits.length, 'طلب تعديل', 'طلبين تعديل', 'طلبات تعديل') + ' من التجار مستنية موافقة' });
+  if (pendEdits.length) out.push({ key: 'edits', level: 'warn', go: 'edits', goText: 'اعرض الطلبات', need: 'edits.approve', text: cnt(pendEdits.length, 'طلب تعديل', 'طلبين تعديل', 'طلبات تعديل') + ' من التجار بانتظار الموافقة' });
   const openComp = o.filter(x => (x.notes || []).some(nt => nt.type === 'شكوى' && !nt.done)).length;
-  if (openComp) out.push({ key: 'comp', level: 'warn', go: 'follow', goFilter: 'comp', goText: 'اعرض الشكاوى', need: 'orders.follow', text: cnt(openComp, 'شكوى مفتوحة', 'شكوتين مفتوحتين', 'شكاوى مفتوحة') + ' على شحنات، محتاجة متابعة' });
+  if (openComp) out.push({ key: 'comp', level: 'warn', go: 'follow', goFilter: 'comp', goText: 'اعرض الشكاوى', need: 'orders.follow', text: cnt(openComp, 'شكوى مفتوحة', 'شكوتين مفتوحتين', 'شكاوى مفتوحة') + ' على شحنات تحتاج متابعة' });
   return out;
 }
 function syncAlerts() {
@@ -1045,7 +1241,7 @@ function notifListHtml() {
   const list = myNotifs();
   if (!list.length) return '<p class="empty">لا توجد إشعارات.</p>';
   return '<div class="filters" style="padding:0 0 8px"><button class="mini" data-nreadall="1">تحديد الكل كمقروء</button></div>' +
-    list.map(n => '<div class="notif ' + (n.read ? '' : 'new') + '"><b>' + n.text + '</b><span>' + n.ts + '</span>' +
+    list.map(n => '<div class="notif ' + (n.read ? '' : 'new') + '"><b>' + maskFeeText(n.text) + '</b><span>' + n.ts + '</span>' +
       (n.read ? '' : '<button class="mini" data-nread="' + n.id + '">تم</button>') + '</div>').join('');
 }
 function refreshBell() {
@@ -1059,8 +1255,17 @@ function logAct(text) {
   db.audit.unshift({ ts: now(), by: me.name, role: ROLE[me.role], text: text });
   if (db.audit.length > 400) db.audit.length = 400;
 }
+// الصلاحيات المعروضة لكل دور: ما يعمل فعلًا في شاشاته فقط
+function permsListFor(u) {
+  if (!u) return PERMS;
+  if (u.role === 'merchant') return MPERMS;
+  if (u.role === 'courier') return PERMS.concat(CPERMS);
+  // المدير يملك كل الصلاحيات دائمًا، فالشيء الوحيد الذي يعمل في شاشته هو رؤية أسعار الشحن
+  if (u.role === 'manager') return PERMS.filter(function (p) { return p[0] === 'fee.view'; });
+  return PERMS;
+}
 function permsForm(u) {
-  const list = u.role === 'merchant' ? MPERMS : PERMS;
+  const list = permsListFor(u);
   const mine = permsOf(u);
   const groups = [];
   list.forEach(p => {
@@ -1069,11 +1274,15 @@ function permsForm(u) {
     if (!grp) { grp = [g, []]; groups.push(grp); }
     grp[1].push(p);
   });
-  return '<div class="head" style="margin-top:20px"><h2>صلاحيات ' + u.name + '</h2><p>' + (u.role === 'merchant' ? 'ما يُمنح للتاجر: رفع طلب، والتعديل قبل الاستلام، والاطلاع على حركة طلباته، وتنزيل ملف. أما الأموال والحالات فليست من حقه.' : 'ما لم يُحدَّد لا يُسمح به') + '</p></div>' +
+  return '<div class="head" style="margin-top:20px"><h2>صلاحيات ' + u.name + '</h2><p>' + (u.role === 'merchant' ? 'ما يُمنح للتاجر: رفع طلب، والتعديل قبل الاستلام، والاطلاع على حركة طلباته، وتنزيل ملف. أما الأموال والحالات فليست من حقه.' : (u.role === 'manager' ? 'المدير يملك كل الصلاحيات دائمًا. هذا الخيار وحده يتحكم في رؤية أسعار الشحن، والمالك يراها دائمًا.' : 'ما لم يُحدَّد لا يُسمح به')) + '</p></div>' +
     '<form class="form" id="pf2"><input type="hidden" name="uid" value="' + u.id + '">' +
     groups.map(g => '<div class="permgroup"><h4>' + g[0] + '</h4>' +
       g[1].map(p => '<label class="chk"><input type="checkbox" name="perm:' + p[0] + '"' + (mine.indexOf(p[0]) >= 0 ? ' checked' : '') + '> ' + p[1] + '</label>').join('') +
       '</div>').join('') +
+    (u.role === 'manager' ? '' : '<div class="permgroup"><h4>الأدوار التي يمكنه إنشاء حسابات بها</h4>' +
+      (delegableRoles().length
+        ? delegableRoles().map(r => '<label class="chk"><input type="checkbox" name="addrole:' + r + '"' + (((u.addRoles || []).indexOf(r) >= 0) ? ' checked' : '') + '> ' + (ROLE[r] || r) + '</label>').join('')
+        : '<p class="hint">لا تملك دورًا تمنحه.</p>') + '</div>') +
     '<button class="main-btn" type="submit">حفظ الصلاحيات</button></form>';
 }
 
@@ -1106,7 +1315,7 @@ function notesBox(o) {
     list.map(n => '<div class="row2"><span><b>' + n.type + '</b> — ' + n.text +
       (n.type === 'شكوى'
         ? (n.done
-          ? ' <span class="chip s-3">اتعالجت</span>'
+          ? ' <span class="chip s-3">عُولجت</span>'
           : ' <span class="chip s-4">مفتوحة</span><button class="mini" data-notedone="' + n.id + '">تمت المعالجة</button>')
         : '') +
       '</span><i>' + n.by + ' · ' + n.ts + '</i></div>').join('') +
@@ -1121,11 +1330,11 @@ function followList(onlyMine) {
     const d = daysSince(last);
     const why = [];
     if (o.state === 'قيد التوصيل' && attUsed(o) > 0) why.push({ k: 'att', t: 'محاولات ' + attUsed(o) + ' من ' + maxAtt() });
-    if (o.state === 'قيد التوصيل' && !o.courierId) why.push({ k: 'nocourier', t: 'خرجت من غير مندوب' });
+    if (o.state === 'قيد التوصيل' && !o.courierId) why.push({ k: 'nocourier', t: 'خرجت بدون مندوب' });
     if (o.state === 'قيد التوصيل' && d >= 3) why.push({ k: 'late', t: 'قيد التوصيل من ' + d + ' يوم' });
-    if ((o.state === 'مرفوع' || o.state === 'في المخزن') && d >= 2) why.push({ k: 'stuck', t: 'واقفة ' + d + ' يوم من غير حركة' });
-    if (o.state === 'قيد المرتجع') why.push({ k: 'ret', t: 'مرتجع مستني المخزن' });
-    if (o.state === 'مرتجع' && !o.toMerchant) why.push({ k: 'ret', t: 'مرتجع مستني يرجع للتاجر' });
+    if ((o.state === 'مرفوع' || o.state === 'في المخزن') && d >= 2) why.push({ k: 'stuck', t: 'متوقفة ' + d + ' يوم دون حركة' });
+    if (o.state === 'قيد المرتجع') why.push({ k: 'ret', t: 'مرتجع بانتظار المخزن' });
+    if (o.state === 'مرتجع' && !o.toMerchant) why.push({ k: 'ret', t: 'مرتجع بانتظار الإرجاع إلى التاجر' });
     if ((o.notes || []).some(nt => nt.type === 'شكوى' && !nt.done)) why.push({ k: 'comp', t: 'شكوى مفتوحة' });
     if (o.needFollow) why.push({ k: 'sales', t: 'متابعة مطلوبة: ' + o.needFollow.by + (o.needFollow.role ? ' · ' + o.needFollow.role : '') });
     if (why.length) out.push({ o: o, why: why, d: d });
@@ -1133,7 +1342,7 @@ function followList(onlyMine) {
   return out.sort((a, b) => (b.why.length - a.why.length) || (b.d - a.d));
 }
 
-// طلب متابعة: بيتكتب في سطر، بيروح لخدمة العملاء والإدارة، ومش بيغيّر حاجة في الأوردر
+// طلب المتابعة: يُكتب في سطر، ويصل إلى خدمة العملاء والإدارة، ولا يغيّر شيئًا في الطلب
 function flagForm(o) {
   return '<form class="form" id="ff"><input type="hidden" name="oid" value="' + o.id + '">' +
     '<label class="wide">الملاحظة لخدمة العملاء<input name="fnote" required placeholder="مثال: العميل لا يرد منذ يومين"></label>' +
@@ -1149,9 +1358,9 @@ function closeFollow(o, note) {
   const f = o.needFollow || {};
   o.followDone = { by: me.name, role: ROLE[me.role], ts: now(), note: String(note || '') };
   delete o.needFollow;
-  o.hist.push({ ts: now(), by: me.name, text: 'متابعة اتقفلت' + (note ? ': ' + note : '') });
+  o.hist.push({ ts: now(), by: me.name, text: 'متابعة أُغلقت' + (note ? ': ' + note : '') });
   logAct('قفل طلب متابعة على ' + code(o) + (note ? ': ' + note : ''));
-  notify(['manager', 'staff', 'cs', 'sales'], 'متابعة ' + code(o) + ' اتقفلت' + (note ? ' — ' + note : '') + ' (من ' + me.name + ')', f.byId ? [f.byId] : null);
+  notify(['manager', 'staff', 'cs', 'sales'], 'متابعة ' + code(o) + ' أُغلقت' + (note ? ' — ' + note : '') + ' (من ' + me.name + ')', f.byId ? [f.byId] : null);
 }
 
 function clearSearch() {
@@ -1159,7 +1368,7 @@ function clearSearch() {
   db.cf = 'الكل'; db.filter = 'الكل'; db.mfilter = 'الكل';
 }
 function canSeeHistory() {
-  return me.role === 'manager' || can('history.view');
+  return me.role === 'manager' || can('history.view') || can('history.delete');
 }
 function lastMove(o) {
   const h = (o.hist || [])[(o.hist || []).length - 1];
@@ -1170,41 +1379,42 @@ function lastMove(o) {
 function histBox(o) {
   if (!canSeeHistory()) return '';
   return '<div class="hist"><h4>حركة الطلب — كل سطر بتاريخه ووقته ومن نفّذه</h4>' +
-    (o.hist.length ? o.hist.slice().reverse().map(x => '<div class="row2"><span>' + x.text + '</span><i>' + x.by + ' · ' + x.ts + '</i></div>').join('') : '<p class="empty">لا توجد حركة.</p>') +
+    (o.hist.length ? o.hist.slice().reverse().map(x => '<div class="row2"><span>' + maskFeeText(x.text) + '</span><i>' + x.by + ' · ' + x.ts + '</i></div>').join('') : '<p class="empty">لا توجد حركة.</p>') +
     '</div>';
 }
 
 function editForm(o) {
   return '<form class="form" id="ef">' +
     '<label>اسم العميل<input name="cname" value="' + o.cust.name + '" required></label>' +
-    '<label>موبايل ١<input name="cphone" value="' + o.cust.phone + '" inputmode="tel" required></label>' +
-    '<label>موبايل ٢<input name="cphoneB" value="' + (o.cust.phone2 || '') + '" inputmode="tel"></label>' +
+    '<label>هاتف ١<input name="cphone" value="' + o.cust.phone + '" inputmode="tel" required></label>' +
+    '<label>هاتف ٢<input name="cphoneB" value="' + (o.cust.phone2 || '') + '" inputmode="tel"></label>' +
     '<label>محافظة العميل<select name="cgov" required>' + GOVS.map(g => '<option' + (g === o.cust.gov ? ' selected' : '') + '>' + g + '</option>').join('') + '</select></label>' +
     '<label>منطقة العميل<input name="carea" value="' + (o.cust.area || '') + '"></label>' +
     '<label class="wide">العنوان بالتفصيل<input name="caddr" value="' + o.cust.addr + '" required></label>' +
+    '<label class="wide">وصف المنتج<input name="desc" value="' + esc(o.desc || '') + '" placeholder="اختياري — يظهر على البوليصة"></label>' +
     '<label>المبلغ المطلوب<input name="cod" type="number" min="0" value="' + (o.cod || 0) + '" required></label>' +
-    '<label>سعر الشحن<input name="fee" type="number" min="0" value="' + (o.fee || 0) + '" required' + (canOverrideFee() ? '' : ' readonly class="ro"') + '></label>' +
+    (canFee() ? '<label>سعر الشحن<input name="fee" type="number" min="0" value="' + (o.fee || 0) + '" required' + (canOverrideFee() ? '' : ' readonly class="ro"') + '></label>' : '') +
     '<p class="hint">' + (merchantDirect(o)
-      ? 'كل تعديل يُسجَّل في حركة الطلب باسم من عدّل، وتغيير المحافظة يجلب سعر الشحن من قائمة التاجر.'
+      ? (canFee() ? 'كل تعديل يُسجَّل في حركة الطلب باسم من عدّل، وتغيير المحافظة يجلب سعر الشحن من قائمة التاجر.' : 'كل تعديل يُسجَّل في حركة الطلب باسم من عدّل.')
       : 'خرج الطلب من حالة «مرفوع»، لذا سيُرسل هذا التعديل طلبًا للموافقة، ولن تتغير بياناته حتى تتم الموافقة.') + '</p>' +
     '<button class="main-btn" type="submit">' + (merchantDirect(o) ? 'حفظ التعديل' : 'إرسال طلب التعديل') + '</button>' +
     '<button class="mini" type="button" data-canceledit="1" style="width:auto;justify-self:start">إلغاء</button></form>';
 }
 
 function detail(o) {
-  const m = db.users.find(u => u.id === o.merchantId) || {};let h = '<div class="head"><h2>أوردر ' + code(o) + '</h2><p><button class="mini" data-go="' + (me.role === 'merchant' ? 'mdash' : me.role === 'courier' ? 'cdash' : me.role === 'cs' ? 'csdash' : 'ship') + '">رجوع</button> <button class="mini" data-print="' + o.id + '">طباعة البوليصة</button></p></div>';
+  const m = db.users.find(u => u.id === o.merchantId) || {};let h = '<div class="head"><h2>شحنة ' + code(o) + '</h2><p><button class="mini" data-go="' + (me.role === 'merchant' ? 'mdash' : me.role === 'courier' ? 'cdash' : me.role === 'cs' ? 'csdash' : 'ship') + '">رجوع</button> <button class="mini" data-print="' + o.id + '">طباعة البوليصة</button></p></div>';
   if (db.edit === o.id && canEditOrder(o)) return h + editForm(o) + histBox(o);
   if (can('orders.note') && salesOwns(o)) {
     const csClose = me.role === 'cs' && can('follow.resolve');
     h += '<div class="filters">' + (o.needFollow
       ? '<span class="chip s-4">متابعة مطلوبة من ' + o.needFollow.by + '</span>' +
         (csClose ? '' : '<button class="mini" data-followdone="' + o.id + '">خلصت المتابعة</button>')
-      : '<button class="mini" data-follow="' + o.id + '">محتاج متابعة</button>' + followDoneChip(o)) + '</div>' +
+      : '<button class="mini" data-follow="' + o.id + '">يحتاج متابعة</button>' + followDoneChip(o)) + '</div>' +
       (o.needFollow && o.needFollow.note ? '<p class="hint">الملاحظة لخدمة العملاء: ' + o.needFollow.note + '</p>' : '') +
       (!o.needFollow && o.followDone && o.followDone.note ? '<p class="hint">نتيجة المتابعة: ' + o.followDone.note + ' — ' + o.followDone.by + ' · <span class="tsl">' + String(o.followDone.ts || '').slice(0, 16) + '</span></p>' : '') +
       (o.needFollow && csClose
         ? '<form class="form" id="fc' + o.id + '"><input type="hidden" name="oid" value="' + o.id + '">' +
-          '<label class="wide">نتيجة المتابعة<input name="fres" required placeholder="مثال: كلمت العميل وهيستلم بكره"></label>' +
+          '<label class="wide">نتيجة المتابعة<input name="fres" required placeholder="مثال: تواصلت مع العميل وسيستلم غدًا"></label>' +
           '<button class="main-btn" type="submit">قفل الطلب</button></form>'
         : '') +
       (db.followFor === o.id ? flagForm(o) : '');
@@ -1216,22 +1426,22 @@ function detail(o) {
     kv('الحالة', '<span class="chip s-' + STATES.indexOf(o.state) + '">' + o.state + '</span>') +
     kv('آخر حركة', lastMove(o)) +
     kv('المبلغ المطلوب', money(o.cod)) +
-    kv('سعر الشحن', money(o.fee)) +
-    kv('صافي التاجر', money((o.cod || 0) - (o.fee || 0))) +
-    (isMer ? kv('فلوسك', payState)
-      : kv('تحصيل المندوب', o.cash ? 'اتسلم من المندوب' : (o.state === 'تم التسليم' ? 'مع المندوب' : '—')) +
+    (canFee() ? kv('سعر الشحن', money(o.fee)) + kv('صافي التاجر', money((o.cod || 0) - (o.fee || 0))) : '') +
+    (isMer ? kv('أموالك', payState)
+      : kv('تحصيل المندوب', o.cash ? 'استُلم من المندوب' : (o.state === 'تم التسليم' ? 'مع المندوب' : '—')) +
         kv('مستحقات التاجر', o.paid ? 'دُفعت' : (o.state === 'تم التسليم' ? 'مستحقة' : '—'))) +
     (isMer ? '' : kv('الفرع', brName(o.branchId) + (o.moveTo ? ' → ' + brName(o.moveTo) : ''))) +
     kv('المندوب', o.courierId ? userName(o.courierId) : '—') +
     kv('اسم العميل', o.cust.name) +
-    kv('موبايل العميل', '<a class="phonelink" href="tel:' + String(o.cust.phone || '').replace(/[^0-9+]/g, '') + '">' + o.cust.phone + '</a>' + phoneWarn(o.cust.phone)) +
-    kv('موبايل ٢', o.cust.phone2 ? '<a class="phonelink" href="tel:' + String(o.cust.phone2).replace(/[^0-9+]/g, '') + '">' + o.cust.phone2 + '</a>' : '—') +
+    kv('هاتف العميل', '<a class="phonelink" href="tel:' + String(o.cust.phone || '').replace(/[^0-9+]/g, '') + '">' + o.cust.phone + '</a>' + phoneWarn(o.cust.phone)) +
+    kv('هاتف ٢', o.cust.phone2 ? '<a class="phonelink" href="tel:' + String(o.cust.phone2).replace(/[^0-9+]/g, '') + '">' + o.cust.phone2 + '</a>' : '—') +
     kv('محافظة العميل', o.cust.gov) +
     (o.cust.area ? kv('منطقة العميل', o.cust.area) : '') +
     kv('عنوان العميل', (o.cust.addr || '') + ' <a class="maplink" target="_blank" rel="noopener" href="https://maps.google.com/?q=' +
       encodeURIComponent(addrFull(o.cust)) + '">الخريطة</a>') +
     (isMer ? '' : kv('التاجر', m.name || '—') + kv('هاتف التاجر', m.phone || '—') +
       kv('محافظة التاجر', m.gov || '—') + kv('عنوان التاجر', m.addr || '—')) +
+    (o.desc ? kv('وصف المنتج', esc(o.desc)) : '') +
     (o.reason ? kv('سبب المرتجع', o.reason) : '') +
     (nAtt ? kv('محاولات التسليم', nAtt + ' من ' + mx) : '') +
     '</div>';
@@ -1245,8 +1455,8 @@ function detail(o) {
   const pe = pendingEdit(o.id);
   if (pe) {
     const canA = canApproveEdits();
-    h += '<div class="hist"><h4>' + (canA ? 'طلب تعديل من التاجر — مستني موافقتك' : 'طلب تعديل — مستني موافقة') + '</h4>' +
-      pe.fields.map(f => '<div class="editrow"><span>' + f.label + '</span><b>' + editVal(f.from, f.money) + ' ← ' + editVal(f.to, f.money) + '</b></div>').join('') +
+    h += '<div class="hist"><h4>' + (canA ? 'طلب تعديل من التاجر — بانتظار موافقتك' : 'طلب تعديل — بانتظار الموافقة') + '</h4>' +
+      pe.fields.filter(f => canFee() || f.key !== 'fee').map(f => '<div class="editrow"><span>' + f.label + '</span><b>' + editVal(f.from, f.money) + ' ← ' + editVal(f.to, f.money) + '</b></div>').join('') +
       '<p class="hint">طلبه ' + pe.by + ' في ' + pe.ts + (canA ? '' : ' — لن يتغير الطلب حتى تتم الموافقة') + '</p>' +
       (canA ? '<div class="acts"><button class="mini" data-approve="' + pe.id + '">موافقة وتنفيذ</button><button class="mini" data-reject="' + pe.id + '">رفض</button></div>' : '') +
       '</div>';
@@ -1258,16 +1468,16 @@ function detail(o) {
       o.attempts.map(a => '<div class="row2"><span>' + a.reason + '</span><i>' + a.by + ' · ' + a.ts + '</i></div>').join('') + '</div>';
   }
   let acts = '';
-  if (me.role === 'manager' || me.role === 'staff') {
+  if (me.role === 'manager' || me.role === 'staff' || can('history.delete') || can('orders.edit')) {
     if (can('orders.state') && NEXT[o.state].length) {
       const opts = [o.state].concat(NEXT[o.state]);
       acts += '<select class="sel" id="stateSel">' + opts.map(s => '<option' + (s === o.state ? ' selected' : '') + '>' + s + '</option>').join('') + '</select>' +
         '<button class="mini" data-setstate="' + o.id + '">تغيير الحالة</button>';
     }
     if (can('orders.edit')) acts += '<button class="mini" data-addhist="' + o.id + '">إضافة حركة</button>';
+    if (can('history.delete')) acts += '<button class="mini" data-delhist="' + o.id + '">حذف آخر حركة</button>';
     if (me.role === 'manager') {
-      acts += '<button class="mini" data-delhist="' + o.id + '">حذف آخر حركة</button>' +
-        '<button class="mini" data-delorder="' + o.id + '">حذف الأوردر</button>';
+      acts += '<button class="mini" data-delorder="' + o.id + '">حذف الشحنة</button>';
     }
     if (o.moveTo && can('orders.state')) acts += '<button class="mini" data-recv="' + o.id + '">الفرع استلم</button>';
     if (NEXT[o.state].length && can('orders.assign')) {
@@ -1298,24 +1508,26 @@ function newForm(merchantLocked) {
     ? ''
     : '<label>التاجر<select name="merchantId">' + db.users.filter(u => u.role === 'merchant').map(u => '<option value="' + u.id + '">' + u.name + '</option>').join('') + '</select></label>' +
       '<label>المبلغ المطلوب<input name="cod" type="number" min="0" required></label>' +
-      '<label>سعر الشحن (من قائمة التاجر)<input name="fee" type="number" min="0" required' + (canOverrideFee() ? '' : ' readonly class="ro"') + '></label>';
+      (canFee() ? '<label>سعر الشحن (من قائمة التاجر)<input name="fee" type="number" min="0" required' + (canOverrideFee() ? '' : ' readonly class="ro"') + '></label>' : '');
   return '<form class="form" id="f">' + mer +
     '<label>اسم العميل<input name="cname" required></label>' +
-    '<label>موبايل ١ للعميل<input name="cphone" inputmode="tel" required></label>' +
-    '<label>موبايل ٢ للعميل<input name="cphoneB" inputmode="tel" placeholder="اختياري"></label>' +
+    '<label>هاتف ١ للعميل<input name="cphone" inputmode="tel" required></label>' +
+    '<label>هاتف ٢ للعميل<input name="cphoneB" inputmode="tel" placeholder="اختياري"></label>' +
     '<label>محافظة العميل<select name="cgov" required><option value="">اختر المحافظة</option>' + GOVS.map(g => '<option>' + g + '</option>').join('') + '</select></label>' +
     '<label>منطقة العميل<input name="carea" placeholder="المنطقة"></label>' +
     '<label class="wide">العنوان بالتفصيل<input name="caddr" placeholder="شارع / عمارة / علامة" required></label>' +
+    '<label class="wide">وصف المنتج<input name="desc" placeholder="اختياري — يظهر على البوليصة"></label>' +
     (merchantLocked ? '<label>المبلغ المطلوب<input name="cod" type="number" min="0" required></label>' : '') +
-    (merchantLocked ? '<label>سعر الشحن (من قائمتك)<input name="fee" type="number" min="0" readonly class="ro"></label>' +
-      '<p class="hint" id="feeNote">سعر الشحن بيتحدد من قائمة أسعار الشركة حسب المحافظة.</p>' : '') +
+    (merchantLocked && canFee() ? '<label>سعر الشحن (من قائمتك)<input name="fee" type="number" min="0" readonly class="ro"></label>' +
+      '<p class="hint" id="feeNote">يُحدَّد سعر الشحن من قائمة أسعار الشركة حسب المحافظة.</p>' : '') +
     '<button class="main-btn" type="submit">حفظ البوليصة</button>' +
     '<div class="alert warn" id="orderErr" hidden style="grid-column:1/-1"></div></form>';
 }
 
 function page() {
   searchQ = '';
-  const o = db.orders;
+  // شاشات المال والتقارير تتبع نطاق فرع الموظف، مثل شاشة الشحنات
+  const o = viewOrders(db.view);
   let h = '';
   switch (db.view) {
     case 'dash':
@@ -1324,7 +1536,7 @@ function page() {
       if (dq) dlist = o.filter(x => codeHit(x, dq) || (x.cust.name + ' ' + x.cust.phone + ' ' + userName(x.merchantId)).toLowerCase().indexOf(dq) >= 0);
       searchQ = dq;
       h = '<div class="head"><h2>الرئيسية</h2><p>أحدث الشحنات التي دخلت الشركة</p></div>' +
-        '<div class="searchbar"><input id="q" placeholder="بحث بالبوليصة أو اسم العميل أو الموبايل" value="' + (db.q || '') + '"></div>' + table(dlist);
+        '<div class="searchbar"><input id="q" placeholder="بحث بالبوليصة أو اسم العميل أو الهاتف" value="' + (db.q || '') + '"></div>' + table(dlist);
       break;
     case 'sdash': {
       const ms = myMerchants();
@@ -1339,11 +1551,11 @@ function page() {
             const mLive = mo.filter(x => ['مرفوع', 'في المخزن', 'قيد التوصيل'].indexOf(x.state) >= 0);
             const monthN = mo.filter(x => String(((x.hist[0] || {}).ts) || '').slice(0, 7) === month).length;
             const last = mo.map(x => String(((x.hist[0] || {}).ts) || '')).sort().pop() || '';
-            return '<div class="card"><h3>' + m.name + (m.on ? '' : ' <span class="chip s-2">مقفول</span>') + '</h3>' +
-              '<p>أوردرات الشهر ' + monthN + ' · تم التسليم ' + mDel.length + ' · مرتجع ' + mRet.length + ' · شغال ' + mLive.length + '</p>' +
-              '<p>تحصيل متحصل ' + money(mDel.reduce((a, x) => a + (x.cod || 0), 0)) + ' · شحن الشركة ' + money(mo.reduce((a, x) => a + (x.fee || 0), 0)) + '</p>' +
-              '<p class="mono">آخر أوردر: ' + (last ? last.slice(0, 16) : '—') + '</p>' +
-              '<div class="row"><button class="mini" data-smer="' + m.id + '">فتح أوردراته</button>' +
+            return '<div class="card"><h3>' + m.name + (m.on ? '' : ' <span class="chip s-2">موقوف</span>') + '</h3>' +
+              '<p>شحنات الشهر ' + monthN + ' · تم التسليم ' + mDel.length + ' · مرتجع ' + mRet.length + ' · نشط ' + mLive.length + '</p>' +
+              '<p>تحصيل متحصل ' + money(mDel.reduce((a, x) => a + (x.cod || 0), 0)) + (canFee() ? ' · شحن الشركة ' + money(mo.reduce((a, x) => a + (x.fee || 0), 0)) : '') + '</p>' +
+              '<p class="mono">آخر شحنة: ' + (last ? last.slice(0, 16) : '—') + '</p>' +
+              '<div class="row"><button class="mini" data-smer="' + m.id + '">فتح شحناته</button>' +
               (m.phone ? '<a class="mini callbtn" href="tel:' + String(m.phone).replace(/[^0-9+]/g, '') + '">اتصل</a>' : '') + '</div></div>';
           }).join('') : '<p class="empty">عند تسجيل الشركة للتجار لك ستجدهم هنا.</p>');
       break;
@@ -1371,28 +1583,31 @@ function page() {
       if (q) list = list.filter(x => codeHit(x, q) || (x.cust.name + ' ' + x.cust.phone + ' ' + addrFull(x.cust) + ' ' + userName(x.merchantId)).toLowerCase().indexOf(q) >= 0);
       searchQ = q;
       const scoped = me.role === 'staff' && db.settings && db.settings.branchScope;
-      h = '<div class="head"><h2>الشحنات</h2><p>' + cnt(list.length, 'شحنة', 'شحنتين', 'شحنات') + (scoped ? ' — فرعك بس (' + brName(me.branch) + ')' : '') + '</p></div>' +
-        '<div class="searchbar"><input id="q" placeholder="بحث بالبوليصة أو اسم العميل أو الموبايل أو التاجر" value="' + (db.q || '') + '"></div>' +
+      h = '<div class="head"><h2>الشحنات</h2><p>' + cnt(list.length, 'شحنة', 'شحنتين', 'شحنات') + (scoped ? ' — فرعك فقط (' + brName(me.branch) + ')' : '') + '</p></div>' +
+        '<div class="searchbar"><input id="q" placeholder="بحث بالبوليصة أو اسم العميل أو الهاتف أو التاجر" value="' + (db.q || '') + '"></div>' +
         '<div class="filters">' + ['الكل'].concat(STATES).map(x =>
           '<button class="fbtn ' + (x === st ? 'on' : '') + '" data-st="' + x + '">' + x + '</button>').join('') + '</div>' +
-        wbBar('<button class="mini" data-wbsel="1">طباعة المحدد</button>') + table(list, true);
+        wbBar('<button class="mini" data-selall="ship">تحديد الكل</button>' +
+          '<button class="mini" data-selnone="ship">إلغاء التحديد</button>' +
+          '<button class="mini off" id="wpickBtn" data-wbsel="1">طباعة المحدد</button>') + table(list, true);
       break;
     }
     case 'import': {
       const im = db.imp || null;
-      h = '<div class="head"><h2>استيراد شحنات</h2><p>نزّل القالب، املأه، ارفعه، راجع كل سطر، وبعدين استورد</p></div>' +
+      h = '<div class="head"><h2>استيراد شحنات</h2><p>نزّل القالب، املأه، ارفعه، راجع كل سطر، ثم استورد. اترك «سعر الشحن» فارغًا ليُحسب من قائمة أسعار التاجر. سطر المثال في القالب يُتجاهل تلقائيًا.</p></div>' +
         '<div class="filters"><button class="mini" data-tmpl="1">تنزيل قالب CSV</button>' +
         '<label class="fbtn">اختيار ملف CSV<input type="file" id="impFile" accept=".csv,text/csv" style="display:none"></label></div>' +
         (im && im.error ? '<div class="alert warn">' + im.error + '</div>' : '') +
         (im && im.done ? '<div class="alert info">أُنشئت ' + im.done + ' بوليصة من الملف.</div>' : '') +
+        (im && im.skipped ? '<div class="alert info">تم تجاهل سطر المثال في القالب: ' + im.skipped + ' سطر. لم يُستورد.</div>' : '') +
         (im && im.items && im.items.length ? (function () {
           const bad = im.items.filter(x => x.errs.length).length;
           return '<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:12px">' +
             '<div class="stat"><b>' + im.items.length + '</b><span>سطور في الملف</span></div>' +
             '<div class="stat"><b>' + (im.items.length - bad) + '</b><span>جاهزة</span></div>' +
-            '<div class="stat"><b' + (bad ? ' class="bad2"' : '') + '>' + bad + '</b><span>فيها مشاكل</span></div></div>' +
-            '<div class="tablewrap"><table class="tb"><tr><th>سطر</th><th>التاجر</th><th>العميل</th><th>الموبايل</th><th>المحافظة</th><th>تحصيل</th><th>شحن</th><th>الحالة</th></tr>' +
-            im.items.map(x => '<tr' + (x.errs.length ? ' class="badrow"' : '') + '><td class="mono">' + x.line + '</td><td>' + x.merchant + '</td><td>' + x.name + '</td><td class="mono">' + x.phone + '</td><td>' + x.gov + '</td><td>' + money(x.cod) + '</td><td>' + money(x.fee) + '</td><td>' +
+            '<div class="stat"><b' + (bad ? ' class="bad2"' : '') + '>' + bad + '</b><span>بها مشاكل</span></div></div>' +
+            '<div class="tablewrap"><table class="tb"><tr><th>سطر</th><th>التاجر</th><th>العميل</th><th>الهاتف</th><th>المحافظة</th><th>تحصيل</th>' + (canFee() ? '<th>شحن</th>' : '') + '<th>وصف المنتج</th><th>الحالة</th></tr>' +
+            im.items.map(x => '<tr' + (x.errs.length ? ' class="badrow"' : '') + '><td class="mono">' + x.line + '</td><td>' + x.merchant + '</td><td>' + x.name + '</td><td class="mono">' + x.phone + '</td><td>' + x.gov + '</td><td>' + money(x.cod) + '</td>' + (canFee() ? '<td>' + money(x.fee) + '</td>' : '') + '<td>' + (x.desc || '—') + '</td><td>' +
               (x.errs.length ? '<span class="chip s-2">' + x.errs.join(' · ') + '</span>' : '<span class="chip s-3">جاهز</span>') + '</td></tr>').join('') + '</table></div>' +
             '<div class="filters" style="margin-top:12px">' +
             (bad ? '<span class="chip s-2">صحّح الأسطر التي بها مشاكل أولًا — لن تُنشأ أي بوليصة</span>'
@@ -1415,32 +1630,32 @@ function page() {
       const commPaid = (db.custodies || []).filter(c => c.type === 'commission' && String(c.ts || '').slice(0, 10) >= from && String(c.ts || '').slice(0, 10) <= to).reduce((a, c) => a + (c.cash || 0), 0);
       const paidOut = done.filter(x => x.paid).reduce((a, x) => a + (x.cod || 0) - (x.fee || 0), 0);
       const rets = period.filter(x => x.state === 'مرتجع' || x.state === 'قيد المرتجع');
-      h = '<div class="head"><h2>تقارير للطباعة</h2><p>كشف تاجر، كشف مندوب وقت التقفيل، وتقرير التحصيل والعهد لفترة</p></div>' +
+      h = '<div class="head"><h2>تقارير للطباعة</h2><p>كشف تاجر، كشف مندوب وقت الإقفال، وتقرير التحصيل والعهد لفترة</p></div>' +
         '<div class="filters"><label>من <input id="rfrom" type="date" value="' + from + '"></label><label>لـ <input id="rto" type="date" value="' + to + '"></label>' +
         '<button class="mini" data-rperiod="1">طباعة تقرير الفترة</button></div>' +
         '<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin:14px 0">' +
         '<div class="stat"><b>' + period.length + '</b><span>بوالص في الفترة</span></div>' +
         '<div class="stat"><b>' + done.length + '</b><span>تسليمات</span></div>' +
-        '<div class="stat"><b>' + money(collected) + '</b><span>تحصيل اتسلم</span></div>' +
-        '<div class="stat"><b>' + money(fees) + '</b><span>شحن الشركة</span></div>' +
+        '<div class="stat"><b>' + money(collected) + '</b><span>المُحصَّل</span></div>' +
+        (canFee() ? '<div class="stat"><b>' + money(fees) + '</b><span>شحن الشركة</span></div>' : '') +
         '<div class="stat"><b>' + money(commTaken + commPaid) + '</b><span>عمولات المندوبين</span></div>' +
-        '<div class="stat"><b>' + money(paidOut) + '</b><span>دُفع للتجار</span></div>' +
-        '<div class="stat"><b>' + money(companyNetOf(done)) + '</b><span>صافي الشركة من المسلّم</span></div>' +
+        (canFee() ? '<div class="stat"><b>' + money(paidOut) + '</b><span>دُفع للتجار</span></div>' : '') +
+        (canFee() ? '<div class="stat"><b>' + money(companyNetOf(done)) + '</b><span>صافي الشركة من المسلّم</span></div>' : '') +
         '<div class="stat"><b>' + rets.length + '</b><span>مرتجعات</span></div></div>' +
-        '<div class="head" style="margin-top:6px"><h2>كشوف جاهزة للطباعة</h2><p>PDF من زرار الطباعة في المتصفح</p></div>' +
-        '<div class="tablewrap"><table class="tb"><tr><th>التاجر</th><th>الباقي له</th><th></th></tr>' +
-        db.users.filter(u => u.role === 'merchant').map(u => '<tr><td>' + u.name + '</td><td>' + money(o.filter(x => x.merchantId === u.id && x.state === 'تم التسليم' && !x.paid).reduce((a, x) => a + (x.cod || 0) - (x.fee || 0), 0)) + '</td><td><button class="mini" data-printstmt="' + u.id + '">كشف التاجر</button></td></tr>').join('') + '</table></div>' +
+        '<div class="head" style="margin-top:6px"><h2>كشوف جاهزة للطباعة</h2><p>PDF من زر الطباعة في المتصفح</p></div>' +
+        '<div class="tablewrap"><table class="tb"><tr><th>التاجر</th>' + (canFee() ? '<th>الباقي له</th>' : '') + '<th></th></tr>' +
+        db.users.filter(u => u.role === 'merchant').map(u => '<tr><td>' + u.name + '</td>' + (canFee() ? '<td>' + money(o.filter(x => x.merchantId === u.id && x.state === 'تم التسليم' && !x.paid).reduce((a, x) => a + (x.cod || 0) - (x.fee || 0), 0)) + '</td>' : '') + '<td><button class="mini" data-printstmt="' + u.id + '">كشف التاجر</button></td></tr>').join('') + '</table></div>' +
         '<div class="tablewrap" style="margin-top:10px"><table class="tb"><tr><th>المندوب</th><th>معه الآن</th><th>مستحق له</th><th></th></tr>' +
         db.users.filter(u => u.role === 'courier').map(u => '<tr><td>' + u.name + '</td><td>' + money(cashOf(courierOpen(u.id))) + '</td><td>' + money(courierOwed(u.id)) + '</td><td><button class="mini" data-printcourier="' + u.id + '">كشف المندوب</button></td></tr>').join('') + '</table></div>';
       break;
     }
     case 'ret': {
       const list = o.filter(x => x.state === 'مرتجع' || x.state === 'قيد المرتجع');
-      h = '<div class="head"><h2>المرتجعات</h2><p>المرتجع بيفضل في عهدة المندوب لحد ما يوصل مخزن المرتجعات</p></div>' +
+      h = '<div class="head"><h2>المرتجعات</h2><p>يبقى المرتجع في عهدة المندوب حتى وصوله إلى مخزن المرتجعات</p></div>' +
         (list.length ? '<div class="tablewrap"><table class="tb"><tr><th>البوليصة</th><th>التاجر</th><th>العميل</th><th>السبب</th><th>المندوب</th><th>الحالة</th><th></th></tr>' +
           list.map(x => '<tr><td class="mono">' + code(x) + '</td><td>' + userName(x.merchantId) + '</td><td>' + x.cust.name + '</td><td>' + (x.reason || '—') + '</td><td>' + (x.courierId ? userName(x.courierId) : '—') + '</td><td>' + x.state + '</td><td>' +
-            (x.state === 'قيد المرتجع' ? (can('returns.handle') ? '<button class="mini" data-recvret="' + x.id + '">وصل المخزن</button>' : '<span class="chip s-2">مستني المخزن</span>')
-              : (x.toMerchant ? '<span class="chip s-5">وصل للتاجر</span>' : (can('returns.handle') ? '<button class="mini" data-tomerchant="' + x.id + '">رجّع للتاجر</button>' : '<span class="chip s-2">في المخزن</span>'))) + '</td></tr>').join('') + '</table></div>'
+            (x.state === 'قيد المرتجع' ? (can('returns.handle') ? '<button class="mini" data-recvret="' + x.id + '">استلام في المخزن</button>' : '<span class="chip s-2">بانتظار المخزن</span>')
+              : (x.toMerchant ? '<span class="chip s-5">أُعيد إلى التاجر</span>' : (can('returns.handle') ? '<button class="mini" data-tomerchant="' + x.id + '">إعادة إلى التاجر</button>' : '<span class="chip s-2">في المخزن</span>'))) + '</td></tr>').join('') + '</table></div>'
           : '<p class="empty">لا توجد مرتجعات.</p>');
       break;
     }
@@ -1450,29 +1665,29 @@ function page() {
       const flt = db.csFilter === 'done' ? 'done' : 'open';
       const list = flt === 'done' ? done : open;
       const canClose = can('follow.resolve');
-      h = '<div class="head"><h2>طلبات المتابعة</h2><p>كل أوردر حد طلب متابعته، من أي قسم — الأحدث الأول</p></div>' +
+      h = '<div class="head"><h2>طلبات المتابعة</h2><p>كل شحنة طلب أحد متابعتها، من أي قسم — الأحدث أولًا</p></div>' +
         '<div class="filters">' +
         '<button class="fbtn ' + (flt === 'open' ? 'on' : '') + '" data-csf="open">مفتوحة (' + open.length + ')</button>' +
-        '<button class="fbtn ' + (flt === 'done' ? 'on' : '') + '" data-csf="done">اتقفلت (' + done.length + ')</button>' +
+        '<button class="fbtn ' + (flt === 'done' ? 'on' : '') + '" data-csf="done">أُغلقت (' + done.length + ')</button>' +
         '</div>' +
         (list.length ? list.map(x => {
           const f = flt === 'done' ? (x.followDone || {}) : (x.needFollow || {});
           const ph = String(x.cust.phone || '').replace(/[^0-9+]/g, '');
           const ph2 = String(x.cust.phone2 || '').replace(/[^0-9+]/g, '');
           return '<div class="card"><h3>' + code(x) + ' <span class="chip s-' + STATES.indexOf(x.state) + '">' + x.state + '</span></h3>' +
-            '<p>واقف عند <b>' + stageOf(x) + '</b> · ' + (x.courierId ? 'المندوب ' + userName(x.courierId) : 'من غير مندوب') + ' · آخر حركة <span class="tsl">' + lastMove(x) + '</span></p>' +
+            '<p>الموضع الحالي <b>' + stageOf(x) + '</b> · ' + (x.courierId ? 'المندوب ' + userName(x.courierId) : 'بدون مندوب') + ' · آخر حركة <span class="tsl">' + lastMove(x) + '</span></p>' +
             '<p>العميل <b>' + x.cust.name + '</b> · ' + x.cust.gov + '</p>' +
             '<p>' + (ph ? '<a class="phonelink" href="tel:' + ph + '">' + x.cust.phone + '</a>' : '—') +
             (ph2 ? ' · <a class="phonelink" href="tel:' + ph2 + '">' + x.cust.phone2 + '</a>' : '') + '</p>' +
             '<p>التاجر ' + userName(x.merchantId) + ' · المطلوب تحصيله ' + money(x.cod) + '</p>' +
-            (flt === 'done' ? '<p class="hint">النتيجة: ' : '<p class="bad2">') + (f.note ? f.note : 'من غير ملاحظة') + '</p>' +
+            (flt === 'done' ? '<p class="hint">النتيجة: ' : '<p class="bad2">') + (f.note ? f.note : 'بدون ملاحظة') + '</p>' +
             '<p class="mono">' + (flt === 'done' ? 'قفلها ' : 'طلبها ') + (f.by || '—') + (f.role ? ' · ' + f.role : '') + ' · <span class="tsl">' + String(f.ts || '').slice(0, 16) + '</span></p>' +
             (flt === 'open' && canClose
               ? '<form class="form" id="fc' + x.id + '"><input type="hidden" name="oid" value="' + x.id + '">' +
-                '<label class="wide">نتيجة المتابعة<input name="fres" required placeholder="مثال: كلمت العميل وهيستلم بكره"></label>' +
+                '<label class="wide">نتيجة المتابعة<input name="fres" required placeholder="مثال: تواصلت مع العميل وسيستلم غدًا"></label>' +
                 '<button class="main-btn" type="submit">قفل الطلب</button></form>'
               : '') +
-            '<div class="row"><button class="mini" data-open="' + x.id + '">فتح الأوردر</button>' +
+            '<div class="row"><button class="mini" data-open="' + x.id + '">فتح الشحنة</button>' +
             (ph && flt === 'open' ? '<a class="mini callbtn" href="tel:' + ph + '">اتصل بالعميل</a>' : '') +
             '</div></div>';
         }).join('') : '<p class="empty">' + (flt === 'done' ? 'لا توجد طلبات مغلقة بعد.' : 'لا توجد طلبات متابعة مفتوحة الآن.') + '</p>');
@@ -1484,15 +1699,15 @@ function page() {
       const ff = db.ffilter || 'الكل';
       const list = ff === 'الكل' ? all : all.filter(r => r.why.some(w => w.k === ff));
       const cntOf = k => all.filter(r => r.why.some(w => w.k === k)).length;
-      const labels = { 'الكل': 'الكل', sales: 'طلبات متابعة', att: 'محاولات تسليم', late: 'متأخرة', nocourier: 'من غير مندوب', stuck: 'واقفة', ret: 'مرتجعات', comp: 'شكاوى' };
+      const labels = { 'الكل': 'الكل', sales: 'طلبات متابعة', att: 'محاولات تسليم', late: 'متأخرة', nocourier: 'بدون مندوب', stuck: 'متوقفة', ret: 'مرتجعات', comp: 'شكاوى' };
       const chips = ['الكل', 'sales', 'att', 'late', 'nocourier', 'stuck', 'ret', 'comp'];
       h = '<div class="head"><h2>' + (isMer ? 'شحنات تحتاج متابعة' : 'متابعة الشحنات') + '</h2><p>' +
         (me.role === 'sales' ? 'طلبات تجارك التي تحتاج متابعة: متأخرة، أو عليها محاولات، أو مرتجعة'
           : isMer ? 'شحناتك التي تحتاج متابعة: متأخرة، أو عليها محاولات، أو مرتجعة' : 'الشحنات التي تحتاج تدخلًا: متأخرة، أو عليها محاولات، أو خرجت بدون مندوب، أو متوقفة، أو مرتجعات منتظرة') + '</p></div>' +
         '<div class="filters">' + chips.map(k => '<button class="fbtn ' + (ff === k ? 'on' : '') + '" data-ff="' + k + '">' +
           labels[k] + ' (' + (k === 'الكل' ? all.length : cntOf(k)) + ')</button>').join('') + '</div>' +
-        (list.length ? '<div class="tablewrap"><table class="tb"><tr><th>البوليصة</th><th>محتاجة إيه</th><th>الحالة</th>' +
-          '<th>العميل</th><th>الموبايل</th>' + (isMer ? '' : '<th>التاجر</th>') + '<th>آخر حركة</th><th>المندوب</th><th></th></tr>' +
+        (list.length ? '<div class="tablewrap"><table class="tb"><tr><th>البوليصة</th><th>المطلوب</th><th>الحالة</th>' +
+          '<th>العميل</th><th>الهاتف</th>' + (isMer ? '' : '<th>التاجر</th>') + '<th>آخر حركة</th><th>المندوب</th><th></th></tr>' +
           list.map(r => {
             const o2 = r.o;
             return '<tr data-open="' + o2.id + '"><td class="mono">' + code(o2) + '</td>' +
@@ -1511,24 +1726,28 @@ function page() {
       const toSend = o.filter(x => x.state === 'في المخزن');
       const couriers = db.users.filter(u => u.role === 'courier' && u.on);
       const openOf = u => db.orders.filter(x => x.courierId === u.id && (x.state === 'قيد التوصيل' || x.state === 'قيد المرتجع')).length;
-      const row = x => '<tr class="pickrow" data-pickrow="' + x.id + '">' +
+      const row = (x, grp) => '<tr class="pickrow" data-pickrow="' + x.id + '">' +
+        '<td class="pickcell"><input type="checkbox" class="pick" data-pickgrp="' + grp + '" data-pick="' + x.id + '"></td>' +
         '<td class="mono">' + code(x) + '</td><td>' + userName(x.merchantId) + '</td><td>' + x.cust.name + '</td>' +
-        '<td>' + x.cust.gov + '</td><td>' + money(x.cod) + '</td><td class="mono">' + lastMove(x) + '</td>' +
-        '<td><input type="checkbox" class="pick" data-pick="' + x.id + '"></td></tr>';
-      const head = '<tr><th>البوليصة</th><th>التاجر</th><th>العميل</th><th>المحافظة</th><th>تحصيل</th><th>آخر حركة</th><th>اختار</th></tr>';
+        '<td>' + x.cust.gov + '</td><td>' + money(x.cod) + '</td><td class="mono">' + lastMove(x) + '</td></tr>';
+      const head = '<tr><th class="pickcol">تحديد</th><th>البوليصة</th><th>التاجر</th><th>العميل</th><th>المحافظة</th><th>تحصيل</th><th>آخر حركة</th></tr>';
       const printBtns = '<button class="mini" data-wblast="recv"' + ((db.lastRecv || []).length ? '' : ' hidden') + '>طباعة بوليصات آخر استلام (' + (db.lastRecv || []).length + ')</button>' +
         '<button class="mini" data-wblast="send"' + ((db.lastSend || []).length ? '' : ' hidden') + '>طباعة بوليصات آخر تسليم (' + (db.lastSend || []).length + ')</button>';
       h = '<div class="head"><h2>استلام وتوزيع</h2><p>استلم شحنات التجار دفعة واحدة، وسلّم دفعة للمندوب، واطبع الدفعة كلها مرة واحدة</p></div>' +
         wbBar(printBtns) +
-        '<div class="head" style="margin-top:6px"><h2>مستنية استلام من التجار</h2><p>' + cnt(toRecv.length, 'شحنة', 'شحنتين', 'شحنات') + ' ما زالت مرفوعة</p></div>' +
-        (toRecv.length ? '<div class="tablewrap"><table class="tb">' + head + toRecv.map(row).join('') + '</table></div>'
+        '<div class="head" style="margin-top:6px"><h2>بانتظار استلام من التجار</h2><p>' + cnt(toRecv.length, 'شحنة', 'شحنتين', 'شحنات') + ' ما زالت مرفوعة</p></div>' +
+        (toRecv.length ? '<div class="tablewrap"><table class="tb">' + head + toRecv.map(x => row(x, 'recv')).join('') + '</table></div>'
           : '<p class="empty">لا توجد شحنات في انتظار الاستلام.</p>') +
-        '<div class="filters" style="margin-top:10px"><span class="chip s-1">المحدد: <b id="pickCount">0</b></span>' +
+        '<div class="filters" style="margin-top:10px"><span class="chip s-1">المحدد: <b id="pickCount" data-countgrp="recv">0</b></span>' +
+        '<button class="mini" data-selall="recv">تحديد الكل</button>' +
+        '<button class="mini" data-selnone="recv">إلغاء التحديد</button>' +
         (toRecv.length ? '<button class="main-btn" style="width:auto;padding:8px 16px" data-recvall="1">استلم المحدد</button>' : '') + '</div>' +
         '<div class="head" style="margin-top:20px"><h2>في المخزن وجاهزة للمندوب</h2><p>' + cnt(toSend.length, 'شحنة', 'شحنتين', 'شحنات') + ' جاهزة</p></div>' +
-        (toSend.length ? '<div class="tablewrap"><table class="tb">' + head + toSend.map(row).join('') + '</table></div>'
+        (toSend.length ? '<div class="tablewrap"><table class="tb">' + head + toSend.map(x => row(x, 'send')).join('') + '</table></div>'
           : '<p class="empty">لا توجد شحنات جاهزة للتوزيع.</p>') +
-        '<div class="filters" style="margin-top:10px">' +
+        '<div class="filters" style="margin-top:10px"><span class="chip s-1">المحدد: <b id="pickCount2" data-countgrp="send">0</b></span>' +
+        '<button class="mini" data-selall="send">تحديد الكل</button>' +
+        '<button class="mini" data-selnone="send">إلغاء التحديد</button>' +
         '<select class="sel" id="batchCourier">' + couriers.map(u => '<option value="' + u.id + '">' + u.name + ' — معه ' + openOf(u) + ' مفتوحة</option>').join('') + '</select>' +
         (toSend.length ? '<button class="main-btn" style="width:auto;padding:8px 16px" data-sendall="1">سلّم المحدد للمندوب</button>' : '') + '</div>';
       break;
@@ -1537,7 +1756,7 @@ function page() {
       const canRecon = can('money.recon');
       const canSettle = can('payout.batch');
       const couriers = db.users.filter(u => u.role === 'courier');
-      const holders = holdersWithCustody();
+      const holders = holdersWithCustody(o);
       const courierCash = couriers.reduce((a, u) => a + cashOf(courierOpen(u.id)), 0);
       const holderCash = holders.reduce((a, hd) => a + cashOf(hd.list), 0);
       const doneAll = o.filter(x => x.state === 'تم التسليم');
@@ -1546,7 +1765,7 @@ function page() {
       const pendingAll = doneAll.filter(x => !x.paid && remitOn && !x.cash).reduce((a, x) => a + (x.cod || 0) - (x.fee || 0), 0);
       const commOwed = couriers.reduce((a, u) => a + courierOwed(u.id), 0);
       const today = now().slice(0, 10);
-      const cashInSum = o.filter(x => x.hist.some(hh => dayOf(hh.ts) === today && String(hh.text).indexOf('تم استلام مبلغ التحصيل') === 0)).reduce((a, x) => a + (x.cod || 0), 0);
+      const cashInSum = o.filter(x => x.hist.some(hh => dayOf(hh.ts) === today && cashInHit(hh.text))).reduce((a, x) => a + (x.cod || 0), 0);
       const paidTodaySum = o.filter(x => x.hist.some(hh => dayOf(hh.ts) === today && String(hh.text).indexOf('تم دفع مستحقات التاجر') === 0)).reduce((a, x) => a + (x.cod || 0) - (x.fee || 0), 0);
       const commPaidToday = (db.custodies || []).filter(c => c.type === 'commission' && String(c.ts || '').slice(0, 10) === today).reduce((a, c) => a + (c.cash || 0), 0);
       const collected = doneAll.reduce((a, x) => a + (x.cod || 0), 0);
@@ -1559,19 +1778,19 @@ function page() {
       const pick = Number(db.settlePick) || (withDue[0] ? withDue[0].id : 0);
       const pickList = pick ? payableOf(pick) : [];
       const pickTotal = pick ? dueOf(pick) : 0;
-      h = '<div class="head"><h2>المطابقة المالية</h2><p>الفلوس فين الآن: مع المندوبين، مع الموظفين، ومستحقة للتجار — وهذه الأرقام هي نفس أرقام الكشوف</p>' +
+      h = '<div class="head"><h2>المطابقة المالية</h2><p>أين المبالغ الآن: مع المندوبين، مع الموظفين، ومستحقة للتجار — وهذه الأرقام هي نفس أرقام الكشوف</p>' +
         (canRecon ? '<p><button class="mini" data-printrecon="1">طباعة ورقة المطابقة</button></p>' : '') + '</div>';
       if (canRecon) {
         h += '<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:14px">' +
           '<div class="stat"><b>' + money(courierCash) + '</b><span>عهدة مع المندوبين</span></div>' +
           '<div class="stat"><b>' + money(holderCash) + '</b><span>عهدة مع الموظفين</span></div>' +
-          '<div class="stat"><b>' + money(dueAll) + '</b><span>مستحقات التجار (جاهزة للدفع)</span></div>' +
-          '<div class="stat"><b>' + money(pendingAll) + '</b><span>مستحقات مستنية تحصيل المندوب</span></div>' +
+          (canFee() ? '<div class="stat"><b>' + money(dueAll) + '</b><span>مستحقات التجار (جاهزة للدفع)</span></div>' +
+          '<div class="stat"><b>' + money(pendingAll) + '</b><span>مستحقات بانتظار تحصيل المندوب</span></div>' : '') +
           '<div class="stat"><b>' + money(commOwed) + '</b><span>عمولات مستحقة للمندوبين</span></div>' +
           '<div class="stat"><b>' + money(cashInSum) + '</b><span>تحصيل تم تأكيده اليوم</span></div>' +
-          '<div class="stat"><b>' + money(paidTodaySum) + '</b><span>دُفع للتجار اليوم</span></div>' +
+          (canFee() ? '<div class="stat"><b>' + money(paidTodaySum) + '</b><span>دُفع للتجار اليوم</span></div>' : '') +
           '<div class="stat"><b>' + money(commPaidToday) + '</b><span>عمولات صُرفت اليوم</span></div>' +
-          '<div class="stat"><b>' + money(companyNetOf(doneAll)) + '</b><span>صافي الشركة من المسلّم</span></div></div>' +
+          (canFee() ? '<div class="stat"><b>' + money(companyNetOf(doneAll)) + '</b><span>صافي الشركة من المسلّم</span></div>' : '') + '</div>' +
           '<div class="head" style="margin-top:6px"><h2>كل مندوب</h2><p>ما معه، وعمولته، وصافي الشركة، ومستحق له</p></div>' +
           '<div class="tablewrap"><table class="tb"><tr><th>المندوب</th><th>معه تحصيل</th><th>عمولته على ما في يده</th><th>يسلّم للشركة</th><th>مستحق له</th><th></th></tr>' +
           couriers.map(u => {
@@ -1582,16 +1801,17 @@ function page() {
               (can('comm.pay') && courierOwed(u.id) > 0 ? '<button class="mini" data-settlecomm="' + u.id + '">صرف العمولة</button>' : '') + '</td></tr>';
           }).join('') + '</table></div>' +
           '<div class="head" style="margin-top:18px"><h2>كل تاجر</h2><p>المسلَّم، والمدفوع، والمتبقي</p></div>' +
-          '<div class="tablewrap"><table class="tb"><tr><th>التاجر</th><th>مسلّم</th><th>دُفع</th><th>الباقي له</th><th></th></tr>' +
+          '<div class="tablewrap"><table class="tb"><tr><th>التاجر</th><th>مسلّم</th>' + (canFee() ? '<th>دُفع</th><th>الباقي له</th>' : '') + '<th></th></tr>' +
           merchants.map(u => {
             const dd = o.filter(x => x.merchantId === u.id && x.state === 'تم التسليم');
             const paid = dd.filter(x => x.paid).reduce((a, x) => a + (x.cod || 0) - (x.fee || 0), 0);
-            return '<tr><td>' + u.name + '</td><td>' + dd.length + '</td><td>' + money(paid) + '</td>' +
-              '<td>' + money(dd.filter(x => !x.paid).reduce((a, x) => a + (x.cod || 0) - (x.fee || 0), 0)) + '</td>' +
+            return '<tr><td>' + u.name + '</td><td>' + dd.length + '</td>' +
+              (canFee() ? '<td>' + money(paid) + '</td>' +
+              '<td>' + money(dd.filter(x => !x.paid).reduce((a, x) => a + (x.cod || 0) - (x.fee || 0), 0)) + '</td>' : '') +
               '<td><button class="mini" data-printstmt="' + u.id + '">كشف</button></td></tr>';
           }).join('') + '</table></div>' +
           (holders.length ? '<div class="head" style="margin-top:18px"><h2>عهدة الموظفين</h2></div>' +
-            '<div class="tablewrap"><table class="tb"><tr><th>الموظف</th><th>شحنات</th><th>فلوس</th><th></th></tr>' +
+            '<div class="tablewrap"><table class="tb"><tr><th>الموظف</th><th>شحنات</th><th>مبالغ</th><th></th></tr>' +
             holders.map(hd => '<tr><td>' + hd.u.name + '</td><td>' + hd.list.length + '</td><td>' + money(cashOf(hd.list)) + '</td>' +
               '<td><button class="mini" data-printcustody="' + hd.id + '">كشف</button></td></tr>').join('') + '</table></div>' : '');
       }
@@ -1599,14 +1819,14 @@ function page() {
         h += '<div class="head" style="margin-top:22px"><h2>تسوية تاجر</h2><p>يُدفع المستحق الذي تم تحصيله فقط، طلبًا بطلب وبإيصال</p></div>' +
           (withDue.length
             ? '<div class="filters"><label>التاجر <select class="sel" id="settleMerchant">' +
-              withDue.map(u => '<option value="' + u.id + '"' + (u.id === pick ? ' selected' : '') + '>' + u.name + ' — ' + money(dueOf(u.id)) + '</option>').join('') +
+              withDue.map(u => '<option value="' + u.id + '"' + (u.id === pick ? ' selected' : '') + '>' + u.name + (canFee() ? ' — ' + money(dueOf(u.id)) : '') + '</option>').join('') +
               '</select></label>' +
-              '<button class="main-btn" style="width:auto;padding:9px 18px" data-settlemerchant="1">ادفع المستحق كله (' + money(pickTotal) + ')</button></div>' +
-              '<div class="tablewrap"><table class="tb"><tr><th>البوليصة</th><th>العميل</th><th>تحصيل</th><th>شحن</th><th>صافي</th><th>التحصيل استلم</th></tr>' +
-              pickList.map(x => '<tr><td class="mono">' + code(x) + '</td><td>' + x.cust.name + '</td><td>' + money(x.cod) + '</td><td>' + money(x.fee) + '</td><td>' + money((x.cod || 0) - (x.fee || 0)) + '</td><td>' + (x.cash ? 'أيوه' : '—') + '</td></tr>').join('') +
+              '<button class="main-btn" style="width:auto;padding:9px 18px" data-settlemerchant="1">ادفع المستحق كله' + (canFee() ? ' (' + money(pickTotal) + ')' : '') + '</button></div>' +
+              '<div class="tablewrap"><table class="tb"><tr><th>البوليصة</th><th>العميل</th><th>تحصيل</th>' + (canFee() ? '<th>شحن</th><th>صافي</th>' : '') + '<th>التحصيل استلم</th></tr>' +
+              pickList.map(x => '<tr><td class="mono">' + code(x) + '</td><td>' + x.cust.name + '</td><td>' + money(x.cod) + '</td>' + (canFee() ? '<td>' + money(x.fee) + '</td><td>' + money((x.cod || 0) - (x.fee || 0)) + '</td>' : '') + '<td>' + (x.cash ? 'نعم' : '—') + '</td></tr>').join('') +
               '</table></div>'
             : '<p class="empty">لا توجد مستحقات جاهزة للدفع لأي تاجر الآن.</p>') +
-          (db.lastSettle ? '<div class="filters"><span class="chip s-3">آخر تسوية: ' + userName(db.lastSettle.merchantId) + ' — ' + money(db.lastSettle.total) + ' · ' + db.lastSettle.ts + '</span>' +
+          (db.lastSettle ? '<div class="filters"><span class="chip s-3">آخر تسوية: ' + userName(db.lastSettle.merchantId) + (canFee() ? ' — ' + money(db.lastSettle.total) : '') + ' · ' + db.lastSettle.ts + '</span>' +
             '<button class="mini" data-printsettle="1">إيصال آخر تسوية</button></div>' : '');
       }
       break;
@@ -1617,29 +1837,29 @@ function page() {
       const card = e => {
         const x = db.orders.find(v => v.id === e.orderId);
         return '<div class="card"><h3>' + (x ? code(x) : '—') + ' — ' + userName(e.merchantId) + '</h3>' +
-          '<p>الحالة الآن: ' + (x ? x.state : 'الأوردر اتحدف') + ' · طلبه ' + e.by + ' في ' + e.ts + '</p>' +
-          e.fields.map(f => '<div class="editrow"><span>' + f.label + '</span><b>' + editVal(f.from, f.money) + ' ← ' + editVal(f.to, f.money) + '</b></div>').join('') +
+          '<p>الحالة الآن: ' + (x ? x.state : 'الشحنة حُذفت') + ' · طلبه ' + e.by + ' في ' + e.ts + '</p>' +
+          e.fields.filter(f => canFee() || f.key !== 'fee').map(f => '<div class="editrow"><span>' + f.label + '</span><b>' + editVal(f.from, f.money) + ' ← ' + editVal(f.to, f.money) + '</b></div>').join('') +
           '<div class="row" style="margin-top:10px">' +
           '<button class="mini" data-approve="' + e.id + '">موافقة وتنفيذ</button>' +
           '<button class="mini" data-reject="' + e.id + '">رفض</button>' +
-          (x ? '<button class="mini" data-open="' + x.id + '">فتح الأوردر</button>' : '') + '</div></div>';
+          (x ? '<button class="mini" data-open="' + x.id + '">فتح الشحنة</button>' : '') + '</div></div>';
       };
-      h = '<div class="head"><h2>طلبات تعديل التجار</h2><p>التاجر بعد ما الأوردر يخرج من «مرفوع» بيبعت طلب، والأوردر بيفضل زي ما هو لحد ما تقرر</p></div>' +
+      h = '<div class="head"><h2>طلبات تعديل التجار</h2><p>بعد خروج الطلب من حالة «مرفوع» يرسل التاجر طلبًا، ويبقى الطلب كما هو حتى يتم البت فيه</p></div>' +
         (pend.length ? pend.map(card).join('') : '<p class="empty">لا توجد طلبات في الانتظار.</p>') +
         '<div class="head" style="margin-top:18px"><h2>آخر القرارات</h2><p>ما تمت الموافقة عليه وما رُفض، ومن قرره ومتى</p></div>' +
         (done.length ? '<div class="tablewrap"><table class="tb"><tr><th>البوليصة</th><th>التاجر</th><th>الطلب</th><th>القرار</th><th>من قرر</th><th>الوقت</th></tr>' +
           done.map(e => '<tr><td class="mono">MT-' + e.orderId + '</td><td>' + userName(e.merchantId) + '</td>' +
             '<td>' + e.fields.map(editLine).join(' · ') + '</td>' +
-            '<td>' + (e.status === 'approved' ? '<span class="chip s-3">اتوافق</span>' : '<span class="chip s-2">اترفض</span>' + (e.reason ? ' — ' + e.reason : '')) + '</td>' +
+            '<td>' + (e.status === 'approved' ? '<span class="chip s-3">تمت الموافقة</span>' : '<span class="chip s-2">رُفض</span>' + (e.reason ? ' — ' + e.reason : '')) + '</td>' +
             '<td>' + (e.decidedBy || '—') + '</td><td class="mono">' + (e.decidedTs || '—') + '</td></tr>').join('') + '</table></div>'
           : '<p class="empty">لا توجد قرارات بعد.</p>');
       break;
     }
     case 'new':
-      h = '<div class="head"><h2>بوليصة جديدة</h2><p>بتتحفظ مرفوعة، وبتنزل المخزن لما تستلمها</p></div>' + newForm(false);
+      h = '<div class="head"><h2>بوليصة جديدة</h2><p>تُحفظ مرفوعة، وتُنزل إلى المخزن عند استلامها</p></div>' + newForm(false);
       break;
     case 'pick': {
-      h = '<div class="head"><h2>طلبات بيك اب</h2><p>التاجر بيطلب استلام، وانتم بتحوّلوه لمندوب</p></div>' +
+      h = '<div class="head"><h2>طلبات الاستلام</h2><p>يطلب التاجر استلامًا، وأنتم تحوّلونه إلى مندوب</p></div>' +
         (db.pickups.length ? '<div class="tablewrap"><table class="tb"><tr><th>التاجر</th><th>ملاحظة</th><th>الوقت</th><th>الحالة</th><th>المندوب</th><th></th></tr>' +
           db.pickups.map(p => '<tr><td>' + userName(p.merchantId) + '</td><td>' + p.note + '</td><td>' + p.ts + '</td>' +
             '<td>' + (p.status === 'new' ? 'جديد' : p.status === 'assigned' ? 'مع مندوب' : 'تم') + '</td>' +
@@ -1682,23 +1902,25 @@ function page() {
       const unpaid = aq2 ? unpaidAll.filter(x => (code(x) + ' ' + userName(x.merchantId) + ' ' + x.cust.name + ' ' + x.cust.phone).toLowerCase().indexOf(aq2) >= 0) : unpaidAll;
       const unremitted = o.filter(x => x.state === 'تم التسليم' && !x.cash && !x.holder);
       const cashVisible = me.role === 'manager' || can('cash.confirm');
+      // إذا سمحت الشركة بالدفع قبل استلام التحصيل، يصبح المستحق كله متاحًا للدفع
+      const remitOn = !!(db.settings && db.settings.requireRemit);
       h = '<div class="head"><h2>الحسابات</h2><p>التحصيل وسعر الشحن ومستحقات التاجر أرقام منفصلة</p></div>' +
-        '<div class="tablewrap"><table class="tb"><tr><th>التاجر</th><th>مسلمة</th><th>تحصيل</th><th>شحن الشركة</th><th>دُفع للتاجر</th><th>الباقي للتاجر</th></tr>' +
-        Object.keys(ms).map(k => '<tr><td>' + userName(Number(k)) + '</td><td>' + ms[k].delivered + '</td><td>' + money(ms[k].cod) + '</td><td>' + money(ms[k].fees) + '</td><td>' + money(ms[k].paid) + '</td><td>' + money(ms[k].due) + '</td></tr>').join('') + '</table></div>' +
-        '<div class="searchbar"><input id="aq2" placeholder="بحث بالبوليصة أو التاجر أو اسم العميل أو الموبايل" value="' + (db.aq2 || '') + '"></div>' +
-        '<div class="head" style="margin-top:22px"><h2>مستحقات التاجر — أوردر بأوردر</h2><p>الدفع بيتاح بعد ما الشركة تستلم التحصيل من المندوب</p></div>' +
+        '<div class="tablewrap"><table class="tb"><tr><th>التاجر</th><th>مسلمة</th><th>تحصيل</th>' + (canFee() ? '<th>شحن الشركة</th><th>دُفع للتاجر</th><th>الباقي للتاجر</th>' : '') + '</tr>' +
+        Object.keys(ms).map(k => '<tr><td>' + userName(Number(k)) + '</td><td>' + ms[k].delivered + '</td><td>' + money(ms[k].cod) + '</td>' + (canFee() ? '<td>' + money(ms[k].fees) + '</td><td>' + money(ms[k].paid) + '</td><td>' + money(ms[k].due) + '</td>' : '') + '</tr>').join('') + '</table></div>' +
+        '<div class="searchbar"><input id="aq2" placeholder="بحث بالبوليصة أو التاجر أو اسم العميل أو الهاتف" value="' + (db.aq2 || '') + '"></div>' +
+        '<div class="head" style="margin-top:22px"><h2>مستحقات التاجر — شحنة بشحنة</h2><p>' + (remitOn ? 'يُتاح الدفع بعد استلام الشركة التحصيل من المندوب' : 'الدفع متاح لكل طلب مسلَّم حسب إعدادات الشركة') + '</p></div>' +
         '<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-bottom:12px">' +
-        '<div class="stat"><b>' + money(unpaid.filter(x => x.cash).reduce((a, x) => a + (x.cod || 0) - (x.fee || 0), 0)) + '</b><span>متاح للدفع</span></div>' +
-        (cashVisible ? '<div class="stat"><b>' + money(unpaid.filter(x => !x.cash).reduce((a, x) => a + (x.cod || 0) - (x.fee || 0), 0)) + '</b><span>مستني تحصيل المندوب</span></div>' : '') + '</div>' +
-        (unpaid.length ? '<div class="tablewrap"><table class="tb"><tr><th>البوليصة</th><th>التاجر</th><th>تحصيل</th><th>شحن</th><th>صافي</th><th></th></tr>' +
-          unpaid.map(x => '<tr><td class="mono">' + code(x) + '</td><td>' + userName(x.merchantId) + '</td><td>' + money(x.cod) + '</td><td>' + money(x.fee) + '</td><td>' + money((x.cod || 0) - (x.fee || 0)) + '</td><td>' + (x.cash ? (can('payout.pay') ? '<button class="mini" data-pay="' + x.id + '">تم الدفع</button>' : '<span class="chip s-3">جاهز للدفع</span>') : '<span class="chip s-2">مستني التحصيل</span>') + '</td></tr>').join('') + '</table></div>'
+        (canFee() ? '<div class="stat"><b>' + money(unpaid.filter(x => x.cash || !remitOn).reduce((a, x) => a + (x.cod || 0) - (x.fee || 0), 0)) + '</b><span>متاح للدفع</span></div>' : '') +
+        (cashVisible && canFee() ? '<div class="stat"><b>' + money(unpaid.filter(x => !x.cash && remitOn).reduce((a, x) => a + (x.cod || 0) - (x.fee || 0), 0)) + '</b><span>بانتظار تحصيل المندوب</span></div>' : '') + '</div>' +
+        (unpaid.length ? '<div class="tablewrap"><table class="tb"><tr><th>البوليصة</th><th>التاجر</th><th>تحصيل</th>' + (canFee() ? '<th>شحن</th><th>صافي</th>' : '') + '<th></th></tr>' +
+          unpaid.map(x => '<tr><td class="mono">' + code(x) + '</td><td>' + userName(x.merchantId) + '</td><td>' + money(x.cod) + '</td>' + (canFee() ? '<td>' + money(x.fee) + '</td><td>' + money((x.cod || 0) - (x.fee || 0)) + '</td>' : '') + '<td>' + ((x.cash || !remitOn) ? (can('payout.pay') ? '<button class="mini" data-pay="' + x.id + '">تم الدفع</button>' : '<span class="chip s-3">جاهز للدفع</span>') : '<span class="chip s-2">بانتظار التحصيل</span>') + '</td></tr>').join('') + '</table></div>'
           : '<p class="empty">لا توجد مستحقات مفتوحة.</p>') +
-        (cashVisible ? '<div class="head" style="margin-top:22px"><h2>تحصيل المندوبين</h2><p>الفلوس بتتحصل بتقفيل عهدة المندوب واستلامها من الموظف ' +
+        (cashVisible ? '<div class="head" style="margin-top:22px"><h2>تحصيل المندوبين</h2><p>تُحصَّل المبالغ بإقفال عهدة المندوب واستلامها من الموظف ' +
           (can('custody.close') || can('custody.receive') ? '<button class="mini" data-go="cashboard">افتح العهد والتحصيل</button>' : '') + '</p></div>' +
         (unremitted.length ? '<div class="tablewrap"><table class="tb"><tr><th>البوليصة</th><th>المندوب</th><th>المبلغ</th><th>الحالة</th></tr>' +
           unremitted.map(x => '<tr><td class="mono">' + code(x) + '</td><td>' + userName(x.courierId) + '</td><td>' + money(x.cod) + '</td><td><span class="chip s-2">مع المندوب</span></td></tr>').join('') + '</table></div>'
           : '<p class="empty">لا توجد مبالغ مع المندوبين.</p>') : '') +
-        (me.role === 'manager' ? '<div class="tablewrap" style="margin-top:10px"><table class="tb"><tr><th>المندوب</th><th>الإجمالي معه</th><th>أوردرات</th><th>استُلم منه</th><th></th></tr>' +
+        (me.role === 'manager' ? '<div class="tablewrap" style="margin-top:10px"><table class="tb"><tr><th>المندوب</th><th>الإجمالي معه</th><th>شحنات</th><th>استُلم منه</th><th></th></tr>' +
         db.users.filter(u => u.role === 'courier').map(u => {
           const list = o.filter(x => x.courierId === u.id && x.state === 'تم التسليم' && !x.cash && !x.holder);
           const done = o.filter(x => x.courierId === u.id && x.state === 'تم التسليم' && x.cash);
@@ -1712,18 +1934,18 @@ function page() {
       const created = o.filter(x => dayOf((x.hist[0] || {}).ts) === today);
       const delivered = o.filter(x => dayOf(lastTs(x, 'تم التسليم')) === today);
       const paidToday = o.filter(x => x.hist.some(h => dayOf(h.ts) === today && String(h.text).indexOf('تم دفع مستحقات التاجر') === 0));
-      const cashToday = o.filter(x => x.hist.some(h => dayOf(h.ts) === today && String(h.text).indexOf('تم استلام مبلغ التحصيل') === 0));
+      const cashToday = o.filter(x => x.hist.some(h => dayOf(h.ts) === today && cashInHit(h.text)));
       const retToday = o.filter(x => dayOf(lastTs(x, 'مرتجع')) === today || (x.state === 'قيد المرتجع' && dayOf(lastTs(x, 'مرتجع')) === today));
       const sum = (list, f) => list.reduce((a, x) => a + (f ? f(x) : 0), 0);
-      h = '<div class="head"><h2>التقرير اليومي</h2><p>' + today + ' — أرقام اليوم بس</p>' +
+      h = '<div class="head"><h2>التقرير اليومي</h2><p>' + today + ' — أرقام اليوم فقط</p>' +
         (me.role === 'manager' ? '<p><button class="mini" data-csv="1">تنزيل كل الشحنات CSV</button></p>' : '') + '</div>' +
         '<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:14px">' +
         '<div class="stat"><b>' + created.length + '</b><span>بوالص جديدة</span></div>' +
         '<div class="stat"><b>' + delivered.length + '</b><span>تسليمات</span></div>' +
-        '<div class="stat"><b>' + money(sum(delivered, x => x.cod)) + '</b><span>تحصيل اتسلم</span></div>' +
-        '<div class="stat"><b>' + money(sum(delivered, x => x.fee)) + '</b><span>شحن الشركة</span></div>' +
+        '<div class="stat"><b>' + money(sum(delivered, x => x.cod)) + '</b><span>المُحصَّل</span></div>' +
+        (canFee() ? '<div class="stat"><b>' + money(sum(delivered, x => x.fee)) + '</b><span>شحن الشركة</span></div>' : '') +
         (me.role === 'manager' ? '<div class="stat"><b>' + cashToday.length + '</b><span>تحصيل تم تأكيده من المندوبين</span></div>' : '') +
-        '<div class="stat"><b>' + money(sum(paidToday, x => (x.cod || 0) - (x.fee || 0))) + '</b><span>دُفع للتجار</span></div>' +
+        (canFee() ? '<div class="stat"><b>' + money(sum(paidToday, x => (x.cod || 0) - (x.fee || 0))) + '</b><span>دُفع للتجار</span></div>' : '') +
         '<div class="stat"><b>' + retToday.length + '</b><span>مرتجعات</span></div></div>' +
         (me.role === 'manager' ? '<div class="tablewrap"><table class="tb"><tr><th>المندوب</th><th>تسليمات اليوم</th><th>تحصيل اليوم</th><th>معه الآن</th></tr>' +
         db.users.filter(u => u.role === 'courier').map(u => {
@@ -1762,14 +1984,14 @@ function page() {
       h = '<div class="head"><h2>لوحة المالك</h2><p>' + ((st.company) || 'METEORS EXPRESS') + ' — نظرة على الشركة كلها</p></div>' +
         '<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:14px">' +
         '<div class="stat"><b>' + open.length + '</b><span>شحنات مفتوحة</span></div>' +
-        '<div class="stat"><b>' + money(heldSum) + '</b><span>فلوس مع المندوبين</span></div>' +
-        '<div class="stat"><b>' + money(dueSum) + '</b><span>مستحقات التجار</span></div>' +
+        '<div class="stat"><b>' + money(heldSum) + '</b><span>أموال مع المندوبين</span></div>' +
+        (canFee() ? '<div class="stat"><b>' + money(dueSum) + '</b><span>مستحقات التجار</span></div>' : '') +
         '<div class="stat"><b>' + o.filter(x => x.state === 'تم التسليم').length + '</b><span>إجمالي المسلّم</span></div>' +
-        '<div class="stat"><b>' + couriers.filter(u => u.on).length + '</b><span>مندوبين شغالين</span></div>' +
+        '<div class="stat"><b>' + couriers.filter(u => u.on).length + '</b><span>مندوبون نشطون</span></div>' +
         '<div class="stat"><b>' + db.users.filter(u => u.role === 'merchant').length + '</b><span>تجار</span></div>' +
         '<div class="stat"><b>' + money(holderCashSum) + '</b><span>عهدة مع الموظفين</span></div>' +
         '<div class="stat"><b>' + money(owedSum) + '</b><span>عمولات مستحقة للمندوبين</span></div></div>' +
-        '<div class="searchbar"><input id="qo" placeholder="بحث بالبوليصة أو موبايل العميل أو اسم العميل"><button class="mini" data-gosearch="1">بحث</button></div>' +
+        '<div class="searchbar"><input id="qo" placeholder="بحث بالبوليصة أو هاتف العميل أو اسم العميل"><button class="mini" data-gosearch="1">بحث</button></div>' +
         (function () {
           const s2 = ownerStats();
           return '<div class="own-quick">' +
@@ -1777,62 +1999,62 @@ function page() {
             '<button class="mini" data-go="money">المطابقة المالية</button>' +
             '<button class="mini" data-go="cashboard">العهد والتحصيل</button>' +
             '<button class="mini" data-printowner="1">طباعة تقرير المالك</button></div>' +
-            '<div class="head" style="margin-top:14px"><h2>اليوم</h2><p>' + s2.today + ' — أرقام اليوم لحد الآن</p></div>' +
+            '<div class="head" style="margin-top:14px"><h2>اليوم</h2><p>' + s2.today + ' — أرقام اليوم حتى الآن</p></div>' +
             '<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:14px">' +
             '<div class="stat"><b>' + s2.newToday.length + '</b><span>بوالص جديدة</span></div>' +
             '<div class="stat"><b>' + s2.delivToday.length + '</b><span>تسليمات</span></div>' +
-            '<div class="stat"><b>' + money(s2.cashToday) + '</b><span>تحصيل اتسلم</span></div>' +
-            '<div class="stat"><b>' + money(s2.profitToday) + '</b><span>ربح الشركة</span></div></div>' +
-            '<div class="head" style="margin-top:18px"><h2>أرباح الشركة</h2><p>سعر الشحن المحصّل ناقص عمولة المندوب — من غير فلوس التجار</p></div>' +
+            '<div class="stat"><b>' + money(s2.cashToday) + '</b><span>المُحصَّل</span></div>' +
+            (canFee() ? '<div class="stat"><b>' + money(s2.profitToday) + '</b><span>ربح الشركة</span></div>' : '') + '</div>' +
+            (canFee() ? '<div class="head" style="margin-top:18px"><h2>أرباح الشركة</h2><p>سعر الشحن المحصّل ناقص عمولة المندوب — دون أموال التجار</p></div>' +
             '<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:14px">' +
             '<div class="stat"><b>' + money(s2.profitMonth) + '</b><span>ربح الشهر</span></div>' +
             '<div class="stat"><b>' + money(s2.feeMonth) + '</b><span>شحن محصّل الشهر</span></div>' +
-            '<div class="stat"><b>' + money(s2.commMonth) + '</b><span>عمولات المندوبين</span></div></div>' +
+            '<div class="stat"><b>' + money(s2.commMonth) + '</b><span>عمولات المندوبين</span></div></div>' : '') +
             '<div class="head" style="margin-top:18px"><h2>أداء المندوبين</h2><p>هذا الشهر: تسليم، إرجاع، محاولات، ومال في يده</p></div>' +
             (s2.perCourier.length ? '<div class="tablewrap"><table class="tb"><tr><th>المندوب</th><th>مسلّم الشهر</th><th>مرتجع</th><th>محاولات</th><th>معه الآن</th><th>عمولته</th></tr>' +
               s2.perCourier.map(c => '<tr><td>' + c.u.name + '</td><td>' + c.delivMonth + '</td><td>' + c.ret + '</td><td>' + c.att + '</td><td>' + money(c.cash) + '</td><td>' + money(c.comm) + '</td></tr>').join('') +
               '</table></div>' : '<p class="empty">لا يوجد مندوبون بعد.</p>') +
             '<div class="head" style="margin-top:18px"><h2>التجار هذا الشهر</h2><p>الأعلى تحصيلاً على الشركة</p></div>' +
-            (s2.perMerchant.length ? '<div class="tablewrap"><table class="tb"><tr><th>التاجر</th><th>مسلّم</th><th>تحصيل</th><th>شحن الشركة</th></tr>' +
-              s2.perMerchant.map(m2 => '<tr><td>' + m2.u.name + '</td><td>' + m2.n + '</td><td>' + money(m2.cod) + '</td><td>' + money(m2.fee) + '</td></tr>').join('') +
+            (s2.perMerchant.length ? '<div class="tablewrap"><table class="tb"><tr><th>التاجر</th><th>مسلّم</th><th>تحصيل</th>' + (canFee() ? '<th>شحن الشركة</th>' : '') + '</tr>' +
+              s2.perMerchant.map(m2 => '<tr><td>' + m2.u.name + '</td><td>' + m2.n + '</td><td>' + money(m2.cod) + '</td>' + (canFee() ? '<td>' + money(m2.fee) + '</td>' : '') + '</tr>').join('') +
               '</table></div>' : '');
         })() +
-        '<div class="head" style="margin-top:6px"><h2>محتاج قرار منك</h2></div>' +
+        '<div class="head" style="margin-top:6px"><h2>يحتاج قرارًا منك</h2></div>' +
         (alerts.length ? alerts.map(a => '<div class="alert ' + a[0] + '">' + a[1] +
           (a[2] && (!a[4] || can(a[4])) ? ' <button class="mini" data-go="' + a[2] + '"' + (a[5] ? ' data-ff="' + a[5] + '"' : '') + '>' + a[3] + '</button>' : '') + '</div>').join('') : '<p class="empty">لا يوجد ما ينتظر قرارًا.</p>') +
         '<div class="head" style="margin-top:18px"><h2>الفروع</h2><p>كل فرع بشحناته وفلوسه</p></div>' +
-        '<div class="tablewrap"><table class="tb"><tr><th>الفرع</th><th>مفتوحة</th><th>مسلّمة</th><th>فلوس مع مندوبيه</th><th>فريق</th></tr>' +
+        '<div class="tablewrap"><table class="tb"><tr><th>الفرع</th><th>مفتوحة</th><th>مسلّمة</th><th>مبالغ مع مندوبيه</th><th>فريق</th></tr>' +
         db.branches.map(b => {
           const bo = o.filter(x => x.branchId === b.id);
           const bheld = bo.filter(x => x.state === 'تم التسليم' && !x.cash && !x.holder).reduce((a, x) => a + (x.cod || 0), 0);
           return '<tr><td>' + b.name + (b.main ? ' <span class="chip s-3">رئيسي</span>' : '') + '</td><td>' + bo.filter(x => openS.indexOf(x.state) >= 0).length + '</td><td>' +
             bo.filter(x => x.state === 'تم التسليم').length + '</td><td>' + money(bheld) + '</td><td>' + db.users.filter(u => u.branch === b.id).length + '</td></tr>';
         }).join('') + '</table></div>' +
-        '<div class="head" style="margin-top:18px"><h2>مستحقات التجار</h2></div>' +
+        (canFee() ? '<div class="head" style="margin-top:18px"><h2>مستحقات التجار</h2></div>' +
         (dueByMerchant.length ? '<div class="tablewrap"><table class="tb"><tr><th>التاجر</th><th>الباقي له</th><th></th></tr>' +
           dueByMerchant.map(r => '<tr><td>' + r.u.name + '</td><td>' + money(r.due) + '</td><td><button class="mini" data-printstmt="' + r.u.id + '">كشف</button></td></tr>').join('') + '</table></div>'
-          : '<p class="empty">لا توجد مستحقات مفتوحة.</p>');
+          : '<p class="empty">لا توجد مستحقات مفتوحة.</p>') : '');
       break;
     }
     case 'maccounts': {
       const ms = db.users.filter(u => u.role === 'merchant');
       h = '<div class="head"><h2>حسابات التجار</h2><p>القائمة، الشروط، والحساب المفتوح لكل تاجر</p></div>' +
-        '<div class="tablewrap"><table class="tb"><tr><th>التاجر</th><th>مندوب المبيعات</th><th>القائمة</th><th>شروط الدفع</th><th>شحنات</th><th>مسلّم</th><th>الباقي له</th><th></th></tr>' +
+        '<div class="tablewrap"><table class="tb"><tr><th>التاجر</th><th>مندوب المبيعات</th><th>القائمة</th><th>شروط الدفع</th><th>شحنات</th><th>مسلّم</th>' + (canFee() ? '<th>الباقي له</th>' : '') + '<th></th></tr>' +
         ms.map(u => {
           const mo = o.filter(x => x.merchantId === u.id);
           const done = mo.filter(x => x.state === 'تم التسليم');
           const due = done.filter(x => !x.paid).reduce((a, x) => a + (x.cod || 0) - (x.fee || 0), 0);
-          return '<tr><td>' + u.name + (u.on ? '' : ' <span class="chip s-2">مقفول</span>') + '</td>' +
+          return '<tr><td>' + u.name + (u.on ? '' : ' <span class="chip s-2">موقوف</span>') + '</td>' +
             '<td><select class="sel" data-salespick="' + u.id + '"><option value="0">بدون مندوب</option>' +
             salesPeople().map(s => '<option value="' + s.id + '"' + (u.salesId === s.id ? ' selected' : '') + '>' + s.name + '</option>').join('') +
             '</select><button class="mini" data-msales="' + u.id + '">حفظ</button></td>' +
             '<td><select class="sel" data-mlist="' + u.id + '"><option value="0">بدون قائمة</option>' +
             (db.priceLists || []).map(l => '<option value="' + l.id + '"' + (u.priceList === l.id ? ' selected' : '') + '>' + l.name + '</option>').join('') + '</select></td>' +
             '<td><input class="sel" name="terms' + u.id + '" value="' + (u.terms || '') + '" placeholder="مثلاً: كل أسبوع"><button class="mini" data-saveterms="' + u.id + '">حفظ الشروط</button></td>' +
-            '<td>' + mo.length + '</td><td>' + done.length + '</td><td>' + money(due) + '</td>' +
+            '<td>' + mo.length + '</td><td>' + done.length + '</td>' + (canFee() ? '<td>' + money(due) + '</td>' : '') +
             '<td><button class="mini" data-assignlist="' + u.id + '">حفظ القائمة</button>' +
             '<button class="mini" data-printstmt="' + u.id + '">كشف</button>' +
-            '<button class="mini" data-lock="' + u.id + '">' + (u.on ? 'تقفيل' : 'فتح') + '</button></td></tr>';
+            (canLock(u) ? '<button class="mini" data-lock="' + u.id + '">' + (u.on ? 'إيقاف' : 'تفعيل') + '</button>' : '') + '</td></tr>';
         }).join('') + '</table></div>' +
         (salesPeople().length ? '<div class="head" style="margin-top:20px"><h2>مندوبين المبيعات</h2><p>تُحسب عمولة المندوب من إيراد الشحن على الطلبات المسلَّمة</p></div>' +
           '<div class="tablewrap"><table class="tb"><tr><th>المندوب</th><th>تجار</th><th>العمولة</th><th>عمولته المستحقة</th></tr>' +
@@ -1851,7 +2073,7 @@ function page() {
         '<div class="head" style="margin-top:20px"><h2>إضافة تاجر</h2><p>كلمة المرور الافتراضية 1234</p></div>' +
         '<form class="form" id="mf">' +
         '<label>اسم التاجر<input name="mname" required></label>' +
-        '<label>الموبايل<input name="mphone" inputmode="tel" required></label>' +
+        '<label>الهاتف<input name="mphone" inputmode="tel" required></label>' +
         '<label>المحافظة<select name="mgov">' + GOVS.map(g => '<option>' + g + '</option>').join('') + '</select></label>' +
         '<label class="wide">العنوان<input name="maddr" required></label>' +
         '<label>قائمة الأسعار<select name="mlist"><option value="0">بدون قائمة</option>' + (db.priceLists || []).map(l => '<option value="' + l.id + '">' + l.name + '</option>').join('') + '</select></label>' +
@@ -1868,50 +2090,51 @@ function page() {
           const held = mine.filter(x => !x.cash).reduce((a, x) => a + (x.cod || 0), 0);
           const done = mine.filter(x => x.cash).reduce((a, x) => a + (x.cod || 0), 0);
           const over = held > courierLimit(u);
-          return '<tr><td>' + u.name + '</td><td>' + (u.branch ? brName(u.branch) : '—') + '</td><td>' + (u.on ? 'شغال' : 'مقفول') + '</td>' +
+          return '<tr><td>' + u.name + '</td><td>' + (u.branch ? brName(u.branch) : '—') + '</td><td>' + (u.on ? 'نشط' : 'موقوف') + '</td>' +
             '<td' + (over ? ' class="bad"' : '') + '>' + money(held) + '</td>' +
             '<td>' + money(done) + '</td>' +
             (me.role === 'manager' ? '<td><select class="sel" data-cmode="' + u.id + '"><option value="fixed"' + (commCfg(u).mode === 'fixed' ? ' selected' : '') + '>مبلغ ثابت</option><option value="percent"' + (commCfg(u).mode === 'percent' ? ' selected' : '') + '>نسبة %</option></select>' +
               '<input class="sel" data-cval="' + u.id + '" type="number" min="0" value="' + (Number(commCfg(u).value) || 0) + '"><button class="mini" data-savecomm="' + u.id + '">حفظ</button></td>' +
               '<td' + (courierOwed(u.id) > 0 ? ' class="bad"' : '') + '>' + money(courierOwed(u.id)) + '</td>' : '') +
-            '<td><button class="mini" data-printcourier="' + u.id + '">كشف</button><button class="mini" data-lock="' + u.id + '">' + (u.on ? 'تقفيل' : 'فتح') + '</button></td></tr>';
+            '<td><button class="mini" data-printcourier="' + u.id + '">كشف</button>' + (canLock(u) ? '<button class="mini" data-lock="' + u.id + '">' + (u.on ? 'إيقاف' : 'تفعيل') + '</button>' : '') + '</td></tr>';
         }).join('') + '</table></div>' +
         '<div class="head" style="margin-top:20px"><h2>إضافة مندوب</h2></div>' +
         '<form class="form" id="cf">' +
         '<label>اسم المندوب<input name="cname2" required></label>' +
-        '<label>الموبايل<input name="cphone2" inputmode="tel" required></label>' +
+        '<label>الهاتف<input name="cphone2" inputmode="tel" required></label>' +
         '<label>الفرع<select name="cbranch">' + db.branches.map(b => '<option value="' + b.id + '">' + b.name + '</option>').join('') + '</select></label>' +
         '<button class="main-btn" type="submit">إضافة مندوب</button></form>';
       break;
     }
     case 'cashboard': {
       const cs = db.users.filter(u => u.role === 'courier');
-      const holders = holdersWithCustody();
+      const holders = holdersWithCustody(o);
       const courierCash = cs.reduce((a, u) => a + cashOf(courierOpen(u.id)), 0);
       const holderCash = holders.reduce((a, h) => a + cashOf(h.list), 0);
       const overCount = cs.filter(u => cashOf(courierOpen(u.id)) > courierMax(u)).length;
-      const log = (db.custodies || []).slice(0, 12);
+      const log = (db.custodies || []).filter(c => !branchScoped() || c.to === me.id ||
+        ((db.users.find(u => u.id === c.from) || {}).branch === me.branch)).slice(0, 12);
       const mineList = db.orders.filter(x => x.holder === me.id);
-      h = '<div class="head"><h2>العهد والتحصيل</h2><p>مين شايل إيه الآن، ومين حان وقت تقفيله</p></div>' +
+      h = '<div class="head"><h2>العهد والتحصيل</h2><p>من يحمل ماذا الآن، ومن حان وقت إقفال عهدته</p></div>' +
         '<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-bottom:14px">' +
         '<div class="stat"><b>' + money(courierCash) + '</b><span>عهدة مع المندوبين</span></div>' +
         '<div class="stat"><b>' + money(holderCash) + '</b><span>عهدة مع الموظفين</span></div>' +
         (me.role === 'manager' ? '<div class="stat"><b>' + overCount + '</b><span>مندوبين فوق الحد الأعلى</span></div>' : '') + '</div>' +
-        (mineList.length ? '<div class="alert info">معاك انت الآن عهدة: ' + cnt(mineList.length, 'شحنة', 'شحنتين', 'شحنات') + '، ' + money(cashOf(mineList)) + '. سلّمها للمدير أو المحاسب حتى تخرج من عهدتك.</div>' : '') +
+        (mineList.length ? '<div class="alert info">لديك الآن عهدة: ' + cnt(mineList.length, 'شحنة', 'شحنتين', 'شحنات') + '، ' + money(cashOf(mineList)) + '. سلّمها للمدير أو المحاسب حتى تخرج من عهدتك.</div>' : '') +
         '<div class="head" style="margin-top:6px"><h2>عهدة المندوبين</h2><p>ما زال في عهدتهم' + (me.role === 'manager' ? '، والحد الأعلى لكل واحد' : '') + '</p></div>' +
-        '<div class="tablewrap"><table class="tb"><tr><th>المندوب</th><th>شغل مفتوح</th><th>تحصيل</th><th>عمولة</th><th>صافي للشركة</th><th>مرتجعات</th>' + (me.role === 'manager' ? '<th>الحد الأعلى</th>' : '') + '<th></th></tr>' +
+        '<div class="tablewrap"><table class="tb"><tr><th>المندوب</th><th>عمل مفتوح</th><th>تحصيل</th><th>عمولة</th><th>صافي للشركة</th><th>مرتجعات</th>' + (me.role === 'manager' ? '<th>الحد الأعلى</th>' : '') + '<th></th></tr>' +
         cs.map(u => {
           const list = courierOpen(u.id);
           const sum = cashOf(list);
           const over = sum > courierMax(u);
           const cm = commOf(list, u);
-          return '<tr><td>' + u.name + (u.on ? '' : ' <span class="chip s-2">مقفول</span>') + '</td>' +
+          return '<tr><td>' + u.name + (u.on ? '' : ' <span class="chip s-2">موقوف</span>') + '</td>' +
             '<td>' + list.length + '</td>' +
             '<td' + (over ? ' class="bad"' : '') + '>' + money(sum) + (over ? ' ▲' : '') + '</td>' +
             '<td>' + money(cm) + '</td><td>' + money(sum - cm) + '</td>' +
             '<td>' + retsOf(list).length + '</td>' +
             (me.role === 'manager' ? '<td><input class="sel" name="cmax' + u.id + '" type="number" min="0" value="' + courierMax(u) + '"><button class="mini" data-savelimit="' + u.id + '">حفظ</button></td>' : '') +
-            '<td>' + (list.length ? '<select class="sel" data-taken="' + u.id + '"><option value="1">المندوب استلم عمولته</option><option value="0">لم يستلمها بعد</option></select><button class="mini" data-closecustody="' + u.id + '">تقفيل العهدة عليّ</button>' : '<span class="chip s-3">لا توجد عهدة</span>') +
+            '<td>' + (list.length ? '<select class="sel" data-taken="' + u.id + '"><option value="1">المندوب استلم عمولته</option><option value="0">لم يستلمها بعد</option></select><button class="mini" data-closecustody="' + u.id + '">إقفال العهدة عليّ</button>' : '<span class="chip s-3">لا توجد عهدة</span>') +
             '<button class="mini" data-printcourier="' + u.id + '">كشف</button></td></tr>';
         }).join('') + '</table></div>' +
         (cs.some(u => courierOwed(u.id) > 0) ? '<div class="head" style="margin-top:18px"><h2>عمولات مستحقة للمندوبين</h2><p>عمولة خُصمت من التحصيل ولم تُصرف بعد</p></div>' +
@@ -1919,14 +2142,14 @@ function page() {
           cs.filter(u => courierOwed(u.id) > 0).map(u => '<tr><td>' + u.name + '</td><td>' + money(courierOwed(u.id)) + '</td><td>' +
             (can('comm.pay') ? '<button class="mini" data-settlecomm="' + u.id + '">صرف العمولة</button>' : '') + '</td></tr>').join('') + '</table></div>' : '') +
         '<div class="head" style="margin-top:18px"><h2>عهدة الموظفين</h2><p>الأموال والمرتجعات المحوّلة من المندوبين حتى تحصيلها</p></div>' +
-        (holders.length ? '<div class="tablewrap"><table class="tb"><tr><th>الموظف</th><th>شحنات</th><th>فلوس</th><th>مرتجعات</th><th>آخر تحويل</th><th></th></tr>' +
+        (holders.length ? '<div class="tablewrap"><table class="tb"><tr><th>الموظف</th><th>شحنات</th><th>مبالغ</th><th>مرتجعات</th><th>آخر تحويل</th><th></th></tr>' +
           holders.map(hd => '<tr><td>' + hd.u.name + '</td><td>' + hd.list.length + '</td><td>' + money(cashOf(hd.list)) + '</td><td>' + retsOf(hd.list).length + '</td>' +
             '<td class="mono">' + ((hd.list[0] || {}).custodyTs || '—') + '</td>' +
-            '<td>' + (can('custody.receive') ? '<button class="mini" data-receivecustody="' + hd.id + '">استلمت العهدة</button>' : '<span class="chip s-2">مستني الاستلام</span>') +
+            '<td>' + (can('custody.receive') ? '<button class="mini" data-receivecustody="' + hd.id + '">استلمت العهدة</button>' : '<span class="chip s-2">بانتظار الاستلام</span>') +
             '<button class="mini" data-printcustody="' + hd.id + '">كشف</button></td></tr>').join('') + '</table></div>'
           : '<p class="empty">لا توجد عهد مع الموظفين.</p>') +
-        '<div class="head" style="margin-top:18px"><h2>سجل تحويل العهد</h2><p>مين سلّم لمين، وامتى</p></div>' +
-        (log.length ? '<div class="tablewrap"><table class="tb"><tr><th>الوقت</th><th>من</th><th>لـ</th><th>شحنات</th><th>فلوس</th><th>من نفّذها</th></tr>' +
+        '<div class="head" style="margin-top:18px"><h2>سجل تحويل العهد</h2><p>من سلّم لمن، ومتى</p></div>' +
+        (log.length ? '<div class="tablewrap"><table class="tb"><tr><th>الوقت</th><th>من</th><th>لـ</th><th>شحنات</th><th>مبالغ</th><th>من نفّذها</th></tr>' +
           log.map(c => '<tr><td class="mono">' + c.ts + '</td><td>' + userName(c.from) + '</td><td>' + (c.to === me.id ? me.name : userName(c.to)) + '</td><td>' + c.orders + '</td><td>' + money(c.cash) + '</td><td>' + c.by + '</td></tr>').join('') + '</table></div>'
           : '<p class="empty">لا توجد تحويلات عهد بعد.</p>');
       break;
@@ -1937,14 +2160,14 @@ function page() {
       const usedAtt = v => o.filter(x => (x.attempts || []).some(a => a.reason === v)).length;
       const usedRet = v => o.filter(x => x.reason === v).length;
       const listBox = (title, sub, kind, arr, used) => '<div class="head" style="margin-top:20px"><h2>' + title + '</h2><p>' + sub + '</p></div>' +
-        '<div class="tablewrap"><table class="tb"><tr><th>السبب</th><th>اتسجل في</th>' + (canLists ? '<th></th>' : '') + '</tr>' +
+        '<div class="tablewrap"><table class="tb"><tr><th>السبب</th><th>سُجّل في</th>' + (canLists ? '<th></th>' : '') + '</tr>' +
         arr.map((v, i) => '<tr><td>' + v + '</td><td class="mono">' + (used(v) ? cnt(used(v), 'طلب', 'طلبان', 'طلبات') : '—') + '</td>' +
           (canLists ? '<td><button class="mini" data-del' + kind + '="' + i + '">حذف</button></td>' : '') + '</tr>').join('') +
         '</table></div>' +
         (canLists
           ? '<div class="searchbar" style="margin-top:8px"><input id="new' + kind + '" placeholder="سبب جديد"><button class="mini" data-add' + kind + '="1">+ إضافة سبب</button></div>' +
             '<p class="hint">إذا حذفت سببًا فلن تتغير الطلبات القديمة المسجلة به، وسيظل ظاهرًا في كشوفها.</p>'
-          : '<p class="hint">التعديل على المدير بس. انت بتستخدم القائمة زي ما هي.</p>');
+          : '<p class="hint">التعديل للمدير فقط. أنت تستخدم القائمة كما هي.</p>');
       h = '<div class="head"><h2>إعدادات الشركة</h2><p>الإعدادات التي تتحكم في عمل النظام بالكامل</p></div>' +
         '<form class="form" id="sf">' +
         '<label>اسم الشركة<input name="company" value="' + (st.company || '') + '" required></label>' +
@@ -1953,12 +2176,12 @@ function page() {
         '<label>أقصى عدد محاولات تسليم<input name="maxAttempts" type="number" min="1" max="9" value="' + (st.maxAttempts || 3) + '" required></label>' +
         '<label>حد التحصيل للمندوب<input name="cashLimit" type="number" min="0" value="' + (st.cashLimit || 3000) + '" required></label>' +
         '<label class="chk"><input type="checkbox" name="requireRemit"' + (st.requireRemit ? ' checked' : '') + '> ممنوع دفع مستحقات التاجر قبل استلام التحصيل من المندوب</label>' +
-        '<label class="chk"><input type="checkbox" name="branchScope"' + (st.branchScope ? ' checked' : '') + '> الموظف يشوف شحنات فرعه بس</label>' +
+        '<label class="chk"><input type="checkbox" name="branchScope"' + (st.branchScope ? ' checked' : '') + '> الموظف يرى شحنات فرعه فقط</label>' +
         '<p class="hint wide">إذا بلغ المندوب الحد الأقصى للمحاولات فلن يستطيع تسجيل محاولة أخرى، وعليه إرجاع الشحنة أو انتظار قرار المكتب.</p>' +
         '<button class="main-btn" type="submit">حفظ الإعدادات</button></form>' +
         '<div class="head" style="margin-top:26px"><h2>قوائم التشغيل</h2><p>أسباب محاولات التسليم وأسباب الإرجاع التي يختار منها المندوب. التعديل للمدير فقط، والبقية تطّلع عليها.</p></div>' +
-        listBox('أسباب محاولات التسليم', 'بتظهر للمندوب لما يعمل محاولة', 'att', attReasons(), usedAtt) +
-        listBox('أسباب المرتجع', 'بتظهر للمندوب لما يرجّع شحنة', 'ret', retReasons(), usedRet);
+        listBox('أسباب محاولات التسليم', 'تظهر للمندوب عند تسجيل محاولة', 'att', attReasons(), usedAtt) +
+        listBox('أسباب المرتجع', 'تظهر للمندوب عند إرجاع شحنة', 'ret', retReasons(), usedRet);
       break;
     }
     case 'brs': {
@@ -1973,10 +2196,11 @@ function page() {
       break;
     }
     case 'prices': {
+      if (!canFee()) { h = '<div class="head"><h2>قوائم الأسعار</h2></div><p class="empty">لا تملك صلاحية رؤية أسعار الشحن. اطلبها من مالك الحساب.</p>'; break; }
       const lists = db.priceLists || [];
       const sel = db.priceEdit || (lists[0] && lists[0].id) || 0;
       const cur = lists.find(l => l.id === sel);
-      h = '<div class="head"><h2>قوائم الأسعار</h2><p>كل تاجر بيتربط بقائمة، وسعر الشحن بيتحدد منها حسب محافظة العميل</p></div>' +
+      h = '<div class="head"><h2>قوائم الأسعار</h2><p>يُربط كل تاجر بقائمة، ويُحدَّد سعر الشحن منها حسب محافظة العميل</p></div>' +
         '<div class="filters"><input id="listName" placeholder="اسم القائمة الجديدة"><button class="mini" data-newlist="1">+ إضافة قائمة</button></div>' +
         (lists.length ? '<div class="filters">' + lists.map(l => '<button class="fbtn ' + (l.id === sel ? 'on' : '') + '" data-picklist="' + l.id + '">' + l.name + '</button>').join('') + '</div>' +
           (cur ? '<div class="head" style="margin-top:14px"><h2>' + cur.name + '</h2><p>سعر الشحن لكل محافظة، اترك الخانة فارغة إذا كانت المحافظة غير مغطاة</p></div>' +
@@ -1994,24 +2218,30 @@ function page() {
     }
     case 'users': {
       const pu = db.permUser && db.users.find(u => u.id === db.permUser);
-      h = '<div class="head"><h2>المستخدمين والصلاحيات</h2><p>مين بيدخل، بيعمل إيه، وعلى أي فرع</p></div>' +
-        '<div class="tablewrap"><table class="tb"><tr><th>' + (FB_ONLINE ? 'الاسم التجاري / الاسم' : 'الاسم') + '</th>' + (FB_ONLINE ? '<th>إيميل الدخول</th>' : '') + '<th>الدور</th><th>الفرع</th><th>الحالة</th><th>الصلاحيات</th><th></th></tr>' +
-        db.users.map(u => '<tr><td><input class="sel" name="uname' + u.id + '" value="' + u.name + '">' +
-          '<button class="mini" data-rename="' + u.id + '">حفظ</button>' + (u.id === me.id ? ' <span class="chip s-3">انت</span>' : '') + '</td>' +
-          (FB_ONLINE ? '<td class="mono" dir="ltr">' + (u.email || '—') + (u.emailInternal ? ' <span class="chip s-2">داخلي</span>' : '') +
-            (u.username ? '<br>@' + u.username : '') + (u.phone ? '<br>' + u.phone : '') + '</td>' : '') +
-          '<td>' + (FB_ONLINE && u.fbRole && u.fbRole !== 'owner'
-            ? '<select class="sel" data-rolesel="' + u.id + '">' + Object.keys(FB_ROLE_LABEL).map(r =>
-                '<option value="' + r + '"' + (r === u.fbRole ? ' selected' : '') + '>' + FB_ROLE_LABEL[r] + '</option>').join('') + '</select>' +
-              '<button class="mini" data-rolepick="' + u.id + '">حفظ</button>'
-            : (u.fbRole && FB_ROLE_LABEL[u.fbRole] ? FB_ROLE_LABEL[u.fbRole] : ROLE[u.role])) + '</td>' +
-          '<td>' + (u.branch ? brName(u.branch) : '—') + '</td><td>' + (u.on ? 'شغال' : 'مقفول') + '</td>' +
-          '<td>' + (u.role === 'manager' ? 'كل الصلاحيات' : (u.role === 'courier' ? 'تسليماته ومحاولاته وعرض تحصيله'
-            : permsOf(u).length + ' من ' + (u.role === 'merchant' ? MPERMS.length : PERMS.length) + ' <button class="mini" data-perms="' + u.id + '">تعديل</button>')) + '</td>' +
-          '<td>' + (u.role === 'manager' ? '' : '<button class="mini" data-lock="' + u.id + '">' + (u.on ? 'تقفيل' : 'فتح') + '</button>') +
-          (u.id === me.id ? '' : (FB_ONLINE
-            ? '<button class="mini" data-resetpw="' + u.id + '">إعادة تعيين كلمة المرور</button>'
-            : '<button class="mini" data-deluser="' + u.id + '">حذف</button>')) + '</td></tr>').join('') + '</table></div>' +
+      const vusers = me.role === 'manager' ? db.users : db.users.filter(u => u.createdBy === me.id);
+      h = '<div class="head"><h2>المستخدمين والصلاحيات</h2><p>من يدخل، وماذا يعمل، وعلى أي فرع</p></div>' +
+        '<div class="head" style="margin-top:22px"><h2>إضافة مستخدم</h2><p>' + (FB_ONLINE ? 'البريد الإلكتروني وكلمة المرور يُستخدمان من أول يوم' : 'كلمة المرور الافتراضية 1234') + '</p></div>' +
+        '<form class="form" id="uf">' +
+        '<label>الاسم<input name="uname" required></label>' +
+        (FB_ONLINE ? '<label>البريد الإلكتروني (اختياري)<input name="uemail" type="email" dir="ltr"></label>' : '') +
+        '<label>الهاتف<input name="uphone" type="text" dir="ltr" placeholder="01xxxxxxxxx"></label>' +
+        '<label>اسم المستخدم<input name="uusername" type="text" dir="ltr" placeholder="مثال: nour"></label>' +
+        (FB_ONLINE ?
+          '<label>كلمة المرور<input name="upass" type="text" dir="ltr" minlength="6" required placeholder="٦ حروف على الأقل"></label>' +
+          '<label>رقم سجل موجود (عند إعادة إنشاء حساب لتاجر نشط)<input name="urecid" type="number" min="0" placeholder="اتركه فارغًا لحساب جديد"></label>' : '') +
+        '<label>الدور<select name="urole">' + (FB_ONLINE
+          ? Object.keys(FB_ROLE_LABEL).filter(r => addableRoles().indexOf(FB_APP_ROLE[r] || 'staff') >= 0).map(r => '<option value="' + r + '"' + (r === 'warehouse' ? ' selected' : '') + '>' + FB_ROLE_LABEL[r] + '</option>').join('')
+          : Object.keys(ROLE).filter(r => addableRoles().indexOf(r) >= 0).map(r => '<option value="' + r + '"' + (r === 'staff' ? ' selected' : '') + '>' + ROLE[r] + '</option>').join('')) + '</select></label>' +
+        '<label>الفرع<select name="ubranch">' + db.branches.map(b => '<option value="' + b.id + '">' + b.name + '</option>').join('') + '</select></label>' +
+        ((FB_ONLINE || me.role !== 'manager')
+          ? '<div class="permgroup"><h4>الصلاحيات (ما لم يُحدَّد لا يُسمح به)</h4>' +
+            PERMS.concat(CPERMS).concat(MPERMS.filter(p => !PERMS.some(q => q[0] === p[0]) && !CPERMS.some(q => q[0] === p[0])))
+              .filter(p => me.role === 'manager' || grantablePerms().indexOf(p[0]) >= 0).map(p =>
+              '<label class="chk"><input type="checkbox" name="perm:' + p[0] + '"> ' + p[1] + '</label>').join('') + '</div>' +
+            (FB_ONLINE ? '<label class="chk"><input type="checkbox" name="uon" checked> الحساب نشط</label>' : '')
+          : '') +
+        '<button class="main-btn" type="submit">إضافة</button></form>' +
+        '<div id="permsBox">' + (pu && me.role === 'manager' && !isOwnerUser(pu) && (pu.role === 'staff' || pu.role === 'merchant' || pu.role === 'cs' || pu.role === 'sales' || pu.role === 'courier' || pu.role === 'manager') ? permsForm(pu) : '') + '</div>' +
         (db.resetFor && FB_ONLINE ? (function () {
           const ru = db.users.find(v => v.id === Number(db.resetFor));
           if (!ru) return '';
@@ -2021,32 +2251,33 @@ function page() {
               + '<button class="mini" data-resetcancel="1">تمام</button></div>';
           }
           return '<form class="form" id="rpw" style="margin-top:10px"><input type="hidden" name="uid" value="' + ru.id + '">' +
-            '<label class="wide">إيميل ' + ru.name + '<input name="remail" type="email" dir="ltr" value="' + (ru.email || '') + '" required></label>' +
+            '<label class="wide">البريد الإلكتروني: ' + ru.name + '<input name="remail" type="email" dir="ltr" value="' + (ru.email || '') + '" required></label>' +
             '<p class="hint wide">سيُرسل إليه رابط يعيّن به كلمة مرور جديدة. كلمة المرور لا تظهر لك.</p>' +
-            '<button class="main-btn" type="submit">ابعت رابط إعادة التعيين</button>' +
+            '<button class="main-btn" type="submit">أرسل رابط إعادة التعيين</button>' +
             '<button class="mini" type="button" data-resetcancel="1" style="width:auto;justify-self:start">إلغاء</button></form>';
         })() : '') +
-        (pu && (pu.role === 'staff' || pu.role === 'merchant' || pu.role === 'cs') ? permsForm(pu) : '') +
-        '<div class="head" style="margin-top:22px"><h2>إضافة مستخدم</h2><p>' + (FB_ONLINE ? 'البريد الإلكتروني وكلمة المرور يُستخدمان من أول يوم' : 'كلمة المرور الافتراضية 1234') + '</p></div>' +
-        '<form class="form" id="uf">' +
-        '<label>الاسم<input name="uname" required></label>' +
-        (FB_ONLINE ? '<label>البريد الإلكتروني (اختياري)<input name="uemail" type="email" dir="ltr"></label>' : '') +
-        '<label>الموبايل<input name="uphone" type="text" dir="ltr" placeholder="01xxxxxxxxx"></label>' +
-        '<label>اسم المستخدم<input name="uusername" type="text" dir="ltr" placeholder="مثال: nour"></label>' +
-        (FB_ONLINE ?
-          '<label>كلمة المرور<input name="upass" type="text" dir="ltr" minlength="6" required placeholder="٦ حروف على الأقل"></label>' +
-          '<label>رقم سجل موجود (لو بتعيد إنشاء حساب لتاجر شغال)<input name="urecid" type="number" min="0" placeholder="سيبه فاضي لحساب جديد"></label>' : '') +
-        '<label>الدور<select name="urole">' + (FB_ONLINE
-          ? Object.keys(FB_ROLE_LABEL).map(r => '<option value="' + r + '"' + (r === 'warehouse' ? ' selected' : '') + '>' + FB_ROLE_LABEL[r] + '</option>').join('')
-          : Object.keys(ROLE).map(r => '<option value="' + r + '"' + (r === 'staff' ? ' selected' : '') + '>' + ROLE[r] + '</option>').join('')) + '</select></label>' +
-        '<label>الفرع<select name="ubranch">' + db.branches.map(b => '<option value="' + b.id + '">' + b.name + '</option>').join('') + '</select></label>' +
-        (FB_ONLINE
-          ? '<div class="permgroup"><h4>الصلاحيات (ما لم يُحدَّد لا يُسمح به)</h4>' +
-            PERMS.concat(MPERMS.filter(p => !PERMS.some(q => q[0] === p[0]))).map(p =>
-              '<label class="chk"><input type="checkbox" name="perm:' + p[0] + '"> ' + p[1] + '</label>').join('') + '</div>' +
-            '<label class="chk"><input type="checkbox" name="uon" checked> الحساب شغال</label>'
-          : '') +
-        '<button class="main-btn" type="submit">إضافة</button></form>';
+        '<div class="head" style="margin-top:26px"><h2>المستخدمين الموجودين</h2><p>كل حساب في الشركة: دوره وفرعه وحالته وصلاحياته</p></div>' +
+        (vusers.length ? '<div class="tablewrap"><table class="tb"><tr><th>' + (FB_ONLINE ? 'الاسم التجاري / الاسم' : 'الاسم') + '</th>' + (FB_ONLINE ? '<th>بريد الدخول</th>' : '') + '<th>الدور</th><th>الفرع</th><th>الحالة</th><th>الصلاحيات</th><th></th></tr>' +
+        vusers.map(u => '<tr><td>' + (mayTouchUser(u)
+            ? '<input class="sel" name="uname' + u.id + '" value="' + u.name + '"><button class="mini" data-rename="' + u.id + '">حفظ</button>'
+            : '<b>' + u.name + '</b>') + (u.id === me.id ? ' <span class="chip s-3">أنت</span>' : '') + '</td>' +
+          (FB_ONLINE ? '<td class="mono" dir="ltr">' + (u.email || '—') + (u.emailInternal ? ' <span class="chip s-2">داخلي</span>' : '') +
+            (u.username ? '<br>@' + u.username : '') + (u.phone ? '<br>' + u.phone : '') + '</td>' : '') +
+          '<td>' + (FB_ONLINE && u.fbRole && u.fbRole !== 'owner' && mayTouchUser(u)
+            ? '<select class="sel" data-rolesel="' + u.id + '">' + Object.keys(FB_ROLE_LABEL).filter(r => r === u.fbRole || mayAddRole(FB_APP_ROLE[r] || 'staff')).map(r =>
+                '<option value="' + r + '"' + (r === u.fbRole ? ' selected' : '') + '>' + FB_ROLE_LABEL[r] + '</option>').join('') + '</select>' +
+              '<button class="mini" data-rolepick="' + u.id + '">حفظ</button>'
+            : (u.fbRole && FB_ROLE_LABEL[u.fbRole] ? FB_ROLE_LABEL[u.fbRole] : ROLE[u.role])) + '</td>' +
+          '<td>' + (u.branch ? brName(u.branch) : '—') + '</td><td>' + (u.on ? 'نشط' : 'موقوف') + '</td>' +
+          '<td>' + (u.role === 'manager' ? 'كل الصلاحيات' + ((me.role === 'manager' && mayTouchUser(u) && !isOwnerUser(u)) ? ' <button class="mini" data-perms="' + u.id + '">تعديل</button>' : '')
+            : permsOf(u).length + ' من ' + permsListFor(u).length + ((me.role === 'manager' && mayTouchUser(u)) ? ' <button class="mini" data-perms="' + u.id + '">تعديل</button>' : '')) +
+            ((u.addRoles || []).length && can('users.add') ? ' <span class="chip s-3">ينشئ: ' + u.addRoles.map(r => ROLE[r] || r).join('، ') + '</span>' : '') + '</td>' +
+          '<td>' + (mayTouchUser(u)
+            ? (canLock(u) ? '<button class="mini" data-lock="' + u.id + '">' + (u.on ? 'إيقاف' : 'تفعيل') + '</button>' : '') +
+              (FB_ONLINE
+                ? '<button class="mini" data-resetpw="' + u.id + '">إعادة تعيين كلمة المرور</button>'
+                : (iAmOwner() && u.id !== me.id && u.role !== 'manager' ? '<button class="mini" data-deluser="' + u.id + '">حذف</button>' : ''))
+            : '') + '</td></tr>').join('') + '</table></div>' : '<p class="empty">لم تُضِف أي مستخدم بعد.</p>');
       break;
     }
     case 'pass': {
@@ -2066,8 +2297,8 @@ function page() {
       const list = myNotifs().filter(n => !onlyUnread || !n.read);
       h = '<div class="head"><h2>الإشعارات</h2><p>' + myNotifs().filter(n => !n.read).length + ' غير مقروء من ' + myNotifs().length + '</p>' +
         '<p><button class="mini" data-nreadall="1">تحديد الكل كمقروء</button> ' +
-        '<button class="fbtn ' + (onlyUnread ? 'on' : '') + '" data-nfilter="' + (onlyUnread ? 'all' : 'unread') + '">' + (onlyUnread ? 'اعرض الكل' : 'غير المقروء بس') + '</button></p></div>' +
-        (list.length ? list.map(n => '<div class="notif ' + (n.read ? '' : 'new') + ' ' + (n.level || '') + '"><b>' + n.text + '</b><span>' + n.ts + '</span>' +
+        '<button class="fbtn ' + (onlyUnread ? 'on' : '') + '" data-nfilter="' + (onlyUnread ? 'all' : 'unread') + '">' + (onlyUnread ? 'اعرض الكل' : 'غير المقروء فقط') + '</button></p></div>' +
+        (list.length ? list.map(n => '<div class="notif ' + (n.read ? '' : 'new') + ' ' + (n.level || '') + '"><b>' + maskFeeText(n.text) + '</b><span>' + n.ts + '</span>' +
           (n.read ? '' : '<button class="mini" data-nread="' + n.id + '">تم</button>') + '</div>').join('')
           : '<p class="empty">لا توجد إشعارات.</p>');
       break;
@@ -2075,10 +2306,10 @@ function page() {
     case 'audit': {
       const aq = String(db.aq || '').trim();
       const rows = (db.audit || []).filter(a => !aq || (a.text + ' ' + a.by + ' ' + a.role).indexOf(aq) >= 0).slice(0, 150);
-      h = '<div class="head"><h2>سجل الحركة</h2><p>كل تغيير مهم: مين عمله، بإيه، وامتى</p></div>' +
+      h = '<div class="head"><h2>سجل الحركة</h2><p>كل تغيير مهم: من نفّذه، وبماذا، ومتى</p></div>' +
         '<div class="searchbar"><input id="aq" placeholder="بحث في السجل بالاسم أو الحركة" value="' + (db.aq || '') + '"></div>' +
         (rows.length ? '<div class="tablewrap"><table class="tb"><tr><th>الوقت</th><th>من نفّذه</th><th>الدور</th><th>الحركة</th></tr>' +
-          rows.map(a => '<tr><td class="mono">' + a.ts + '</td><td>' + a.by + '</td><td>' + (a.role || '') + '</td><td>' + a.text + '</td></tr>').join('') + '</table></div>'
+          rows.map(a => '<tr><td class="mono">' + a.ts + '</td><td>' + a.by + '</td><td>' + (a.role || '') + '</td><td>' + maskFeeText(a.text) + '</td></tr>').join('') + '</table></div>'
           : '<p class="empty">لا توجد حركة مسجلة بعد.</p>');
       break;
     }
@@ -2097,35 +2328,36 @@ function page() {
       const back = all.filter(x => x.state === 'قيد المرتجع');
       const pend = all.filter(x => pendingEdit(x.id));
       const notes = [];
-      if (pend.length) notes.push(['info', cnt(pend.length, 'طلب تعديل', 'طلبين تعديل', 'طلبات تعديل') + ' مستنية موافقة الشركة', '']);
+      if (pend.length) notes.push(['info', cnt(pend.length, 'طلب تعديل', 'طلبين تعديل', 'طلبات تعديل') + ' بانتظار موافقة الشركة', '']);
       if (notIn.length) notes.push(['info', cnt(notIn.length, 'طلب', 'طلبان', 'طلبات') + ' ما زال مرفوعًا ولم تستلمه الشركة', '<button class="mini" data-mf="مرفوع">اعرض</button>']);
       if (attn.length) notes.push(['warn', cnt(attn.length, 'طلب', 'طلبان', 'طلبات') + ' عليها محاولات تسليم ولم تُسلَّم بعد', '<button class="mini" data-mf="قيد التوصيل">اعرض</button>']);
       if (back.length) notes.push(['info', cnt(back.length, 'مرتجع', 'مرتجعين', 'مرتجعات') + ' في الطريق إليك', '<button class="mini" data-mf="قيد المرتجع">اعرض</button>']);
-      if (due > 0) notes.push(['info', 'الباقي لك عند الشركة ' + money(due), '<button class="mini" data-go="macc">الحسابات</button>']);
-      h = '<div class="head"><h2>أوردراتي</h2><p>' + all.length + ' شحنة عند الشركة · صافي المسلّم ' + money(net) + ' · الباقي لك ' + money(due) + '</p>' +
+      if (due > 0 && canFee()) notes.push(['info', 'الباقي لك عند الشركة ' + money(due), '<button class="mini" data-go="macc">الحسابات</button>']);
+      h = '<div class="head"><h2>شحناتي</h2><p>' + all.length + ' شحنة عند الشركة' + (canFee() ? ' · صافي المسلّم ' + money(net) + ' · الباقي لك ' + money(due) : '') + '</p>' +
         (can('report.view') ? '<p><button class="mini" data-mycsv="1">تنزيل شحناتي CSV</button></p>' : '') + '</div>' +
-        '<div class="searchbar"><input id="mq" placeholder="بحث بالبوليصة أو اسم العميل أو الموبايل" value="' + (db.mq || '') + '"></div>' +
+        '<div class="searchbar"><input id="mq" placeholder="بحث بالبوليصة أو اسم العميل أو الهاتف" value="' + (db.mq || '') + '"></div>' +
         '<div class="filters">' + ['الكل'].concat(STATES).map(x =>
           '<button class="fbtn ' + (x === mf ? 'on' : '') + '" data-mf="' + x + '">' + x + '</button>').join('') + '</div>' +
-        '<div class="head" style="margin-top:6px"><h2>محتاج منك</h2><p>حاجات محتاجة عينك قبل ما تكمل</p></div>' +
+        '<div class="head" style="margin-top:6px"><h2>يحتاج منك</h2><p>أمور تحتاج مراجعتك قبل المتابعة</p></div>' +
         (notes.length ? notes.map(n => '<div class="alert ' + n[0] + '">' + n[1] + ' ' + n[2] + '</div>').join('')
           : '<p class="empty">لا يوجد ما ينتظرك.</p>') +
         tableMine(mine);
       break;
     }
     case 'mnew':
-      h = '<div class="head"><h2>أوردر جديد</h2><p>الأوردر بيتسجل باسمك: ' + me.name + ' — بياناتك محفوظة، اكتب بيانات العميل بس</p></div>' + newForm(true);
+      h = '<div class="head"><h2>شحنة جديدة</h2><p>يُسجَّل الطلب باسمك: ' + me.name + ' — بياناتك محفوظة، اكتب بيانات العميل فقط</p></div>' + newForm(true);
       break;
     case 'mpick': {
       const mine = db.pickups.filter(p => p.merchantId === me.id);
-      h = '<div class="head"><h2>طلب بيك اب</h2><p>هنبعت مندوب يستلم منك</p></div>' +
-        '<form class="form" id="pf"><label class="wide">ملاحظة (عدد الأوردرات أو العنوان)<input name="note" required></label>' +
-        '<button class="main-btn" type="submit">اطلب بيك اب</button></form>' +
+      h = '<div class="head"><h2>طلب استلام</h2><p>سنرسل مندوبًا للاستلام منك</p></div>' +
+        '<form class="form" id="pf"><label class="wide">ملاحظة (عدد الشحنات أو العنوان)<input name="note" required></label>' +
+        '<button class="main-btn" type="submit">اطلب استلامًا</button></form>' +
         (mine.length ? '<div class="tablewrap" style="margin-top:14px"><table class="tb"><tr><th>ملاحظة</th><th>الوقت</th><th>الحالة</th></tr>' +
           mine.map(p => '<tr><td>' + p.note + '</td><td>' + p.ts + '</td><td>' + (p.status === 'new' ? 'بانتظار الموافقة' : p.status === 'assigned' ? 'مع مندوب' : 'تم') + '</td></tr>').join('') + '</table></div>' : '');
       break;
     }
     case 'mprices': {
+      if (!canFee()) { h = '<div class="head"><h2>أسعار الشحن</h2></div><p class="empty">أسعار الشحن غير ظاهرة في حسابك. كشف الحساب الكامل يرسله لك المالك عند الدفع.</p>'; break; }
       const list = (db.priceLists || []).find(l => l.id === me.priceList);
       h = '<div class="head"><h2>أسعار الشحن</h2><p>سعر الشحن المحتسب عليك من قائمة أسعار الشركة</p></div>' +
         (list ? '<div class="head" style="margin-top:6px"><h2>' + list.name + '</h2></div>' +
@@ -2138,10 +2370,10 @@ function page() {
       break;
     }
     case 'mprof':
-      h = '<div class="head"><h2>بياناتي</h2><p>بتتسجل تلقائي في كل أوردر جديد، وتقدر تغيرها في أي وقت</p></div>' +
+      h = '<div class="head"><h2>بياناتي</h2><p>تُسجَّل تلقائيًا في كل طلب جديد، ويمكنك تغييرها في أي وقت</p></div>' +
         '<form class="form" id="prof">' +
         '<label>الاسم<input name="name" value="' + me.name + '" required></label>' +
-        '<label>الموبايل<input name="phone" value="' + (me.phone || '') + '" inputmode="tel" required></label>' +
+        '<label>الهاتف<input name="phone" value="' + (me.phone || '') + '" inputmode="tel" required></label>' +
         '<label>المحافظة<input name="gov" value="' + (me.gov || '') + '" required></label>' +
         '<label class="wide">العنوان<input name="addr" value="' + (me.addr || '') + '" required></label>' +
         '<button class="main-btn" type="submit">حفظ البيانات</button></form>';
@@ -2153,15 +2385,17 @@ function page() {
       const paid = done.filter(x => x.paid).reduce((a, x) => a + (x.cod || 0) - (x.fee || 0), 0);
       const due = done.filter(x => !x.paid).reduce((a, x) => a + (x.cod || 0) - (x.fee || 0), 0);
       const rets = o.filter(x => x.merchantId === me.id && (x.state === 'مرتجع' || x.state === 'قيد المرتجع'));
-      h = '<div class="head"><h2>الحسابات</h2><p>أموالك لدى الشركة، بالتفصيل</p>' +
+      h = '<div class="head"><h2>الحسابات</h2><p>' + (canFee() ? 'أموالك لدى الشركة، بالتفصيل' : 'ما تم تحصيله من شحناتك وما دُفع لك') + '</p>' +
         '<p><button class="mini" data-printstmt="' + me.id + '">طباعة كشف الحساب</button></p></div>' +
         '<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:14px">' +
+        (canFee() ? '' : '<div class="stat"><b>' + done.length + '</b><span>شحنات مسلَّمة</span></div>') +
         '<div class="stat"><b>' + money(gross) + '</b><span>إجمالي التحصيل المسلّم</span></div>' +
-        '<div class="stat"><b>' + money(fees) + '</b><span>سعر الشحن</span></div>' +
+        (canFee() ? '<div class="stat"><b>' + money(fees) + '</b><span>سعر الشحن</span></div>' : '') +
         '<div class="stat"><b>' + money(paid) + '</b><span>المدفوع لك</span></div>' +
-        '<div class="stat"><b>' + money(due) + '</b><span>الباقي لك</span></div></div>' +
-        (done.length ? '<div class="tablewrap"><table class="tb"><tr><th>البوليصة</th><th>العميل</th><th>تاريخ التسليم</th><th>تحصيل</th><th>شحن</th><th>صافي</th><th>حالتك</th></tr>' +
-          done.map(x => '<tr><td class="mono">' + code(x) + '</td><td>' + x.cust.name + '</td><td class="mono">' + dayOf(lastTs(x, 'تم التسليم')) + '</td><td>' + money(x.cod) + '</td><td>' + money(x.fee) + '</td><td>' + money((x.cod || 0) - (x.fee || 0)) + '</td><td>' + (x.paid ? 'دُفع' : 'مستحق') + '</td></tr>').join('') + '</table></div>'
+        (canFee() ? '<div class="stat"><b>' + money(due) + '</b><span>الباقي لك</span></div>' : '') + '</div>' +
+        (canFee() ? '' : '<p class="hint">سعر الشحن وصافي كل شحنة غير ظاهرين في حسابك. كشف الحساب الكامل يرسله لك المالك عند الدفع.</p>') +
+        (done.length ? '<div class="tablewrap"><table class="tb"><tr><th>البوليصة</th><th>العميل</th><th>تاريخ التسليم</th><th>تحصيل</th>' + (canFee() ? '<th>شحن</th><th>صافي</th>' : '') + '<th>حالتك</th></tr>' +
+          done.map(x => '<tr><td class="mono">' + code(x) + '</td><td>' + x.cust.name + '</td><td class="mono">' + dayOf(lastTs(x, 'تم التسليم')) + '</td><td>' + money(x.cod) + '</td>' + (canFee() ? '<td>' + money(x.fee) + '</td><td>' + money((x.cod || 0) - (x.fee || 0)) + '</td>' : '') + '<td>' + (x.paid ? 'دُفع' : 'مستحق') + '</td></tr>').join('') + '</table></div>'
           : '<p class="empty">لا توجد شحنات مسلَّمة بعد.</p>') +
         '<div class="head" style="margin-top:18px"><h2>مرتجعاتي</h2><p>الشحنات التي عادت إلى الشركة</p></div>' +
         (rets.length ? '<div class="tablewrap"><table class="tb"><tr><th>البوليصة</th><th>العميل</th><th>السبب</th><th>الحالة</th></tr>' +
@@ -2190,14 +2424,14 @@ function page() {
           '<button class="mini go" data-deliver="' + x.id + '">سلّمت والعميل دفع</button></div>' +
           '<div class="row cardacts">' +
           (attUsed(x) < maxAtt()
-            ? '<span class="wbl">مقدرتش أسلّم:</span>' +
+            ? '<span class="wbl">لم أتمكن من التسليم:</span>' +
               '<select class="sel" data-attcard="' + x.id + '">' + attReasons().map(a => '<option>' + a + '</option>').join('') + '</select>' +
               '<button class="mini" data-attempt="' + x.id + '">سجّل المحاولة</button>'
             : '<span class="chip s-4">الحد الأقصى للمحاولات (' + maxAtt() + ')</span>') +
           '</div><div class="row cardacts">' +
-          '<span class="wbl">أو أرجّعها:</span>' +
+          '<span class="wbl">أو إرجاعها:</span>' +
           '<select class="sel" data-retcard="' + x.id + '">' + retReasons().map(a => '<option>' + a + '</option>').join('') + '</select>' +
-          '<button class="mini" data-return="' + x.id + '">رجّع الشحنة</button></div>' : '') + '</div>';
+          '<button class="mini" data-return="' + x.id + '">إرجاع الشحنة</button></div>' : '') + '</div>';
       const cf = db.cf || 'الكل';
       if (cf === 'مفتوح') { myRets = []; todayList = todayList.filter(x => openList.indexOf(x) >= 0); }
       else if (cf === 'مسلّم') { myRets = []; todayList = todayList.filter(x => x.state === 'تم التسليم'); openList = openList.filter(x => x.state === 'تم التسليم'); }
@@ -2214,21 +2448,21 @@ function page() {
         todayList = todayList.filter(hit); openList = openList.filter(hit); myRets = myRets.filter(hit);
       }
       h = '<div class="head"><h2>تسليماتي</h2><p>' + cnt(todayList.length, 'شحنة', 'شحنتين', 'شحنات') + ' اليوم · ' + cnt(openList.length, 'شحنة', 'شحنتين', 'شحنات') + ' لم يُقفل معك بعد</p></div>' +
-        '<div class="searchbar"><input id="cq" placeholder="بحث بالبوليصة أو اسم العميل أو الموبايل" value="' + (db.cq || '') + '"></div>' +
+        '<div class="searchbar"><input id="cq" placeholder="بحث بالبوليصة أو اسم العميل أو الهاتف" value="' + (db.cq || '') + '"></div>' +
         '<div class="filters">' + ['الكل', 'مفتوح', 'مسلّم', 'مرتجع'].map(f =>
           '<button class="fbtn ' + (f === cf ? 'on' : '') + '" data-cf="' + f + '">' + f + '</button>').join('') + '</div>' +
         '<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr));margin-bottom:12px">' +
-        '<div class="stat"><b>' + money(held) + '</b><span>تحصيل معاك</span></div>' +
+        '<div class="stat"><b>' + money(held) + '</b><span>تحصيل معك</span></div>' +
         '<div class="stat"><b>' + money(commOf(openList, me)) + '</b><span>عمولتك</span></div>' +
-        '<div class="stat"><b>' + money(held - commOf(openList, me)) + '</b><span>هتسلّم للشركة</span></div>' +
-        '<div class="stat"><b>' + myRets.length + '</b><span>مرتجع معاك</span></div>' +
+        '<div class="stat"><b>' + money(held - commOf(openList, me)) + '</b><span>سيُسلَّم للشركة</span></div>' +
+        '<div class="stat"><b>' + myRets.length + '</b><span>مرتجع معك</span></div>' +
         '<div class="stat"><b>' + money(expectCash) + '</b><span>متوقع تحصّله</span></div>' +
         '<div class="stat"><b>' + money(expectComm) + '</b><span>عمولتك المتوقعة</span></div>' +
         '<div class="stat"><b>' + monthDone.length + '</b><span>تسليمات الشهر</span></div>' +
         '<div class="stat"><b>' + rate + '%</b><span>نسبة التسليم</span></div></div>' +
-        '<div class="head" style="margin-top:8px"><h2>شغل اليوم</h2><p>كل حاجة اتحركت اليوم</p></div>' +
+        '<div class="head" style="margin-top:8px"><h2>عمل اليوم</h2><p>كل ما تحرّك اليوم</p></div>' +
         (todayList.length ? todayList.map(card).join('') : '<p class="empty">لا توجد حركة اليوم.</p>') +
-        (myRets.length ? '<div class="head" style="margin-top:14px"><h2>مرتجعات معاك</h2></div>' + myRets.map(x =>
+        (myRets.length ? '<div class="head" style="margin-top:14px"><h2>مرتجعات معك</h2></div>' + myRets.map(x =>
           '<div class="card"><h3>' + code(x) + ' — ' + x.cust.name + '</h3><p>' + (x.reason || 'مرتجع') + '</p>' +
           '<div class="row"><span class="chip s-' + STATES.indexOf(x.state) + '">' + x.state + '</span>' +
           '<button class="mini" data-open="' + x.id + '">فتح</button></div></div>').join('') : '') +
@@ -2238,7 +2472,7 @@ function page() {
     }
     case 'cpick': {
       const mine = db.pickups.filter(p => p.courierId === me.id);
-      h = '<div class="head"><h2>طلبات بيك اب</h2><p>طلبات الاستلام المحوّلة إليك</p></div>' +
+      h = '<div class="head"><h2>طلبات الاستلام</h2><p>طلبات الاستلام المحوّلة إليك</p></div>' +
         (mine.length ? mine.map(p => '<div class="card"><h3>' + userName(p.merchantId) + '</h3><p>' + p.note + ' · ' + p.ts +
           (function () { const mu = db.users.find(u => u.id === p.merchantId) || {}; return mu.phone ? ' · ' + mu.phone : ''; })() + '</p>' +
           '<div class="row">' + (p.status === 'assigned' ? '<button class="mini" data-pdone="' + p.id + '">استلمت</button>' : '<span class="chip s-3">تم</span>') + '</div></div>').join('')
@@ -2256,14 +2490,14 @@ function page() {
         return x.courierId === me.id && x.state === 'تم التسليم' && String(last.ts || '').slice(0, 10) === today;
       });
       const returned = o.filter(x => x.courierId === me.id && x.state === 'قيد المرتجع');
-      h = '<div class="head"><h2>التحصيل</h2><p>المبلغ بيتشال منك أوردر بأوردر لما الفلوس توصل الشركة</p></div>' +
+      h = '<div class="head"><h2>التحصيل</h2><p>يُخصم المبلغ منك طلبًا بطلب عند وصول المبالغ إلى الشركة</p></div>' +
         '<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:14px">' +
-        '<div class="stat"><b>' + money(due) + '</b><span>تحصيل معاك</span></div>' +
+        '<div class="stat"><b>' + money(due) + '</b><span>تحصيل معك</span></div>' +
         '<div class="stat"><b>' + money(commOf(mine, me)) + '</b><span>عمولتك</span></div>' +
-        '<div class="stat"><b>' + money(due - commOf(mine, me)) + '</b><span>هتسلّم للشركة</span></div>' +
+        '<div class="stat"><b>' + money(due - commOf(mine, me)) + '</b><span>سيُسلَّم للشركة</span></div>' +
         '<div class="stat"><b>' + deliveredToday.length + '</b><span>تسليمات اليوم</span></div>' +
         '<div class="stat"><b>' + money(deliveredToday.reduce((a, x) => a + x.cod, 0)) + '</b><span>تحصيل اليوم</span></div>' +
-        '<div class="stat"><b>' + returned.length + '</b><span>مرتجع معاك</span></div>' +
+        '<div class="stat"><b>' + returned.length + '</b><span>مرتجع معك</span></div>' +
         '<div class="stat"><b>' + money(courierOwed(me.id)) + '</b><span>عمولة مستحقة لك</span></div></div>' +
         '<div class="filters"><button class="mini" data-printcourier="' + me.id + '">كشف حسابي للطباعة</button>' +
         '<button class="mini" data-wbcourier="1">طباعة بوليصات الشحنات المسندة إليّ</button></div>' +
@@ -2299,7 +2533,7 @@ document.addEventListener('click', e => {
     db.limitN = (Number(db.limitN) || 60) + 60;
     if (FB_ONLINE && FBX && FBX.more) {
       const btn = t;
-      btn.disabled = true; btn.textContent = 'بيقرأ…';
+      btn.disabled = true; btn.textContent = 'جارٍ القراءة…';
       fbOrdersPage(FBX.more).then(page => {
         FBX.more = page.more ? page.last : null;
         appendOrders(page.docs);
@@ -2355,15 +2589,15 @@ document.addEventListener('click', e => {
     const s = document.querySelector('[data-br="' + x.id + '"]');
     x.moveTo = Number(s.value);
     x.hist.push({ ts: now(), by: me.name, text: 'تحويل من ' + brName(x.branchId) + ' لـ ' + brName(x.moveTo) });
-    notify(['manager', 'staff'], 'تحويل أوردر ' + code(x) + ' لفرع ' + brName(x.moveTo));
+    notify(['manager', 'staff'], 'تحويل الشحنة ' + code(x) + ' لفرع ' + brName(x.moveTo));
     render(); return;
   }
   if (t = e.target.closest('[data-recv]')) {
     if (!can('orders.state')) return;
     const x = db.orders.find(v => v.id == t.dataset.recv);
     x.branchId = x.moveTo; x.moveTo = 0;
-    x.hist.push({ ts: now(), by: me.name, text: 'الفرع استلم الأوردر' });
-    notify(['manager', 'staff'], 'فرع ' + brName(x.branchId) + ' استلم أوردر ' + code(x));
+    x.hist.push({ ts: now(), by: me.name, text: 'الفرع استلم الشحنة' });
+    notify(['manager', 'staff'], 'فرع ' + brName(x.branchId) + ' استلم الشحنة ' + code(x));
     render(); return;
   }
   if (t = e.target.closest('[data-renbranch]')) {
@@ -2380,7 +2614,7 @@ document.addEventListener('click', e => {
     if (!b) return;
     db.branches.forEach(v => v.main = false);
     b.main = true;
-    logAct('خلّى فرع ' + b.name + ' رئيسي');
+    logAct('جعل فرع ' + b.name + ' رئيسي');
     render(); return;
   }
   if (t = e.target.closest('[data-addbranch]')) {
@@ -2391,9 +2625,10 @@ document.addEventListener('click', e => {
     db.branches.push({ id: uid(), name: n }); save(); render(); return;
   }
   if (t = e.target.closest('[data-rename]')) {
-    if (!can('users.manage')) return;
+    if (!canManageUsers()) return;
     const u = db.users.find(v => v.id == t.dataset.rename);
     if (!u) return;
+    if (!mayTouchUser(u)) { alert('لا يمكنك تعديل حساب أعلى منك.'); return; }
     const inp = document.querySelector('[name="uname' + u.id + '"]');
     const nm = inp ? String(inp.value).trim() : '';
     if (!nm || nm === u.name) return;
@@ -2403,8 +2638,13 @@ document.addEventListener('click', e => {
     render(); return;
   }
   if (t = e.target.closest('[data-perms]')) {
-    if (!can('users.manage')) return;
-    db.permUser = Number(t.dataset.perms); render(); return;
+    if (me.role !== 'manager') return;
+    const pu = db.users.find(v => v.id === Number(t.dataset.perms));
+    if (!pu || !mayTouchUser(pu)) return;
+    db.permUser = pu.id; render();
+    const pbox = document.getElementById('permsBox');
+    if (pbox && pbox.scrollIntoView) pbox.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    return;
   }
   if (t = e.target.closest('[data-addatt]')) {
     if (me.role !== 'manager') return;
@@ -2423,7 +2663,7 @@ document.addEventListener('click', e => {
     const l = attReasons();
     const v = l[i];
     if (v === undefined) return;
-    if (l.length <= 1) { alert('لازم يفضل سبب واحد على الأقل.'); return; }
+    if (l.length <= 1) { alert('يجب الإبقاء على سبب واحد على الأقل.'); return; }
     const used = db.orders.filter(x => (x.attempts || []).some(a => a.reason === v)).length;
     if (!confirm('تحذف سبب «' + v + '»؟' + (used ? ' في ' + used + ' طلب مسجل بهذا السبب وسيبقى كما هو.' : ''))) return;
     db.settings.attemptReasons = l.filter((x, k) => k !== i);
@@ -2447,7 +2687,7 @@ document.addEventListener('click', e => {
     const l = retReasons();
     const v = l[i];
     if (v === undefined) return;
-    if (l.length <= 1) { alert('لازم يفضل سبب واحد على الأقل.'); return; }
+    if (l.length <= 1) { alert('يجب الإبقاء على سبب واحد على الأقل.'); return; }
     const used = db.orders.filter(x => x.reason === v).length;
     if (!confirm('تحذف سبب «' + v + '»؟' + (used ? ' في ' + used + ' طلب مسجل بهذا السبب وسيبقى كما هو.' : ''))) return;
     db.settings.returnReasons = l.filter((x, k) => k !== i);
@@ -2456,20 +2696,25 @@ document.addEventListener('click', e => {
   }
 
   if (t = e.target.closest('[data-lock]')) {
-    if (!can('users.manage')) return;
+    if (!can('users.deactivate')) { alert('لا تملك صلاحية إيقاف الحسابات أو تفعيلها.'); return; }
     const u = db.users.find(v => v.id == t.dataset.lock);
-    if (!u || u.role === 'manager') return;
+    if (!u) return;
+    if (isOwnerUser(u)) { alert('لا يمكن إيقاف حساب المالك أو تفعيله.'); return; }
+    if (u.id === me.id) { alert('لا يمكنك إيقاف حسابك أنت.'); return; }
+    if (roleRank(u.role) >= myRank()) { alert('لا يمكنك إيقاف أو تفعيل حساب في مستواك أو أعلى منك.'); return; }
     u.on = !u.on;
     logAct((u.on ? 'فتح حساب ' : 'قفل حساب ') + u.name);
     render(); return;
   }
   if (t = e.target.closest('[data-rolepick]')) {
-    if (!can('users.manage')) return;
+    if (!canManageUsers()) return;
     const u = db.users.find(v => v.id === Number(t.dataset.rolepick));
     if (!u) return;
     const sel = document.querySelector('[data-rolesel="' + u.id + '"]');
     const v = sel ? String(sel.value) : '';
     if (!FB_ROLE_LABEL[v] || u.fbRole === v) return;
+    if (!mayTouchUser(u)) { alert('لا يمكنك تعديل حساب أعلى منك.'); return; }
+    if (!mayAddRole(FB_APP_ROLE[v] || 'staff')) { alert('لا تملك صلاحية تعيين دور ' + FB_ROLE_LABEL[v] + '.'); return; }
     logAct('غيّر دور ' + u.name + ' من ' + (FB_ROLE_LABEL[u.fbRole] || u.role) + ' لـ ' + FB_ROLE_LABEL[v]);
     u.fbRole = v;
     u.role = FB_APP_ROLE[v] || 'staff';
@@ -2477,14 +2722,19 @@ document.addEventListener('click', e => {
     render(); return;
   }
   if (t = e.target.closest('[data-resetpw]')) {
-    if (!can('users.manage')) return;
-    db.resetFor = Number(t.dataset.resetpw); render(); return;
+    if (!canManageUsers()) return;
+    const ru = db.users.find(v => v.id === Number(t.dataset.resetpw));
+    if (!ru || !mayTouchUser(ru)) return;
+    db.resetFor = ru.id; render(); return;
   }
   if (t = e.target.closest('[data-resetcancel]')) { db.resetFor = 0; render(); return; }
   if (t = e.target.closest('[data-deluser]')) {
-    if (!can('users.manage')) return;
+    if (!iAmOwner()) { alert('حذف الحساب قرار المالك وحده.'); return; }
     const u = db.users.find(v => v.id == t.dataset.deluser);
-    if (!u || u.role === 'manager') return;
+    if (!u) return;
+    if (u.id === me.id) { alert('لا يمكنك حذف حسابك أنت.'); return; }
+    if (u.role === 'manager') { alert('لا يمكنك حذف حساب مدير.'); return; }
+    if (!mayTouchUser(u)) { alert('لا يمكنك حذف حساب أعلى منك.'); return; }
     if (!confirm('تحذف حساب ' + u.name + '؟')) return;
     db.users = db.users.filter(v => v.id != u.id);
     logAct('حذف حساب ' + u.name);
@@ -2495,7 +2745,7 @@ document.addEventListener('click', e => {
     const p = db.pickups.find(v => v.id == t.dataset.assign);
     const s = document.querySelector('[data-pc="' + p.id + '"]');
     p.courierId = Number(s.value); p.status = 'assigned';
-    notify(['courier'], 'طلب بيك اب جديد من ' + userName(p.merchantId));
+    notify(['courier'], 'طلب استلام جديد من ' + userName(p.merchantId));
     render(); return;
   }
   if (t = e.target.closest('[data-pdone]')) {
@@ -2503,7 +2753,7 @@ document.addEventListener('click', e => {
     if (!p || p.status !== 'assigned') return;
     if (me.role === 'courier' ? p.courierId !== me.id : !can('orders.assign')) return;
     p.status = 'done';
-    notify(['manager', 'staff', 'merchant'], 'المندوب استلم بيك اب ' + userName(p.merchantId), [p.merchantId]);
+    notify(['manager', 'staff', 'merchant'], 'المندوب استلم طلب الاستلام ' + userName(p.merchantId), [p.merchantId]);
     render(); return;
   }
   if (t = e.target.closest('[data-assigncourier]')) {
@@ -2516,9 +2766,9 @@ document.addEventListener('click', e => {
     if (!id) return;
     x.courierId = id;
     x.courierPhone = (db.users.find(u => u.id === id) || {}).phone || '';
-    x.hist.push({ ts: now(), by: me.name, text: 'اتعين مندوب: ' + userName(id) });
+    x.hist.push({ ts: now(), by: me.name, text: 'تم تعيين مندوب: ' + userName(id) });
     logAct('عيّن مندوب ' + userName(id) + ' على ' + code(x));
-    notify(['manager', 'staff', 'courier'], 'أوردر ' + code(x) + ' اتعين للمندوب ' + userName(id));
+    notify(['manager', 'staff', 'courier'], 'الشحنة ' + code(x) + ' تم تعيينها للمندوب ' + userName(id));
     render(); return;
   }
   if (t = e.target.closest('[data-edit]')) {
@@ -2543,11 +2793,21 @@ document.addEventListener('click', e => {
     const nt = o2.notes.filter(n => n.id === nid)[0];
     if (!nt || nt.done) return;
     nt.done = 1; nt.doneTs = now(); nt.doneBy = me.name;
-    o2.hist.push({ ts: now(), by: me.name, text: 'اتعالجت شكوى: ' + nt.text });
-    logAct('علّم شكوى ' + code(o2) + ' كمتالجة');
+    o2.hist.push({ ts: now(), by: me.name, text: 'عُولجت شكوى: ' + nt.text });
+    logAct('علّم شكوى ' + code(o2) + ' كمعالَجة');
     render(); return;
   }
   if (t = e.target.closest('[data-ff]')) { db.ffilter = t.dataset.ff; render(); return; }
+  if (t = e.target.closest('[data-selall]')) {
+    const g = t.dataset.selall;
+    document.querySelectorAll('input.pick[data-pickgrp="' + g + '"]').forEach(el => { el.checked = true; });
+    syncPickCounts(); return;
+  }
+  if (t = e.target.closest('[data-selnone]')) {
+    const g = t.dataset.selnone;
+    document.querySelectorAll('input.pick[data-pickgrp="' + g + '"]').forEach(el => { el.checked = false; });
+    syncPickCounts(); return;
+  }
   if (t = e.target.closest('[data-pickrow]')) {
     if (e.target.tagName === 'INPUT') return;
     const box = t.querySelector('input.pick');
@@ -2588,7 +2848,7 @@ document.addEventListener('click', e => {
       x.courierId = cid; x.state = 'قيد التوصيل';
       x.hist.push({ ts: now(), by: me.name, text: 'سُلّمت للمندوب ' + cu.name });
     });
-    notify(['courier'], 'معاك ' + cnt(list.length, 'شحنة', 'شحنتين', 'شحنات') + ' جديدة من المكتب', [cid]);
+    notify(['courier'], 'معك ' + cnt(list.length, 'شحنة', 'شحنتين', 'شحنات') + ' جديدة من المكتب', [cid]);
     notify(['manager'], 'المكتب سلّم ' + cnt(list.length, 'شحنة', 'شحنتين', 'شحنات') + ' للمندوب ' + cu.name);
     db.lastSend = list.map(x => x.id);
     logAct('سلّم دفعة ' + list.length + ' شحنة للمندوب ' + cu.name + ': ' + list.slice(0, 5).map(code).join('، '));
@@ -2604,6 +2864,7 @@ document.addEventListener('click', e => {
     if (!confirm('تنفّذ طلب تعديل ' + code(x) + '؟\n' + pe.fields.map(editLine).join('\n'))) return;
     pe.fields.forEach(f => {
       if (f.key === 'cod' || f.key === 'fee') x[f.key] = Number(f.to) || 0;
+      else if (f.key === 'desc') x.desc = String(f.to);
       else x.cust[f.key] = String(f.to);
     });
     pe.status = 'approved'; pe.decidedTs = now(); pe.decidedBy = me.name;
@@ -2622,9 +2883,9 @@ document.addEventListener('click', e => {
     const rr = String(r).trim();
     if (!rr) { alert('يجب كتابة سبب الرفض ليعرفه التاجر.'); return; }
     pe.status = 'rejected'; pe.decidedTs = now(); pe.decidedBy = me.name; pe.reason = rr;
-    if (x) x.hist.push({ ts: now(), by: me.name, text: 'طلب تعديل التاجر اترفض — ' + rr });
+    if (x) x.hist.push({ ts: now(), by: me.name, text: 'رُفض طلب تعديل التاجر — ' + rr });
     logAct('رفض تعديل التاجر على MT-' + pe.orderId + ': ' + rr);
-    notify(['merchant'], 'طلب تعديلك على MT-' + pe.orderId + ' اترفض — ' + rr, [pe.merchantId]);
+    notify(['merchant'], 'طلب تعديلك على MT-' + pe.orderId + ' رُفض — ' + rr, [pe.merchantId]);
     render(); return;
   }
   if (t = e.target.closest('[data-canceledit]')) { db.edit = 0; render(); return; }
@@ -2646,7 +2907,7 @@ document.addEventListener('click', e => {
     if (!u) return;
     const iMax = document.querySelector('[name="cmax' + u.id + '"]');
     const vMax = Number(iMax && iMax.value);
-    if (!(vMax > 0)) { alert('الحد الأعلى لازم يكون أكبر من صفر.'); return; }
+    if (!(vMax > 0)) { alert('يجب أن يكون الحد الأعلى أكبر من صفر.'); return; }
     u.cashMax = vMax; delete u.cashMin; delete u.cashLimit;
     logAct('حد التحصيل الأقصى لـ ' + u.name + ': ' + money(vMax));
     render(); return;
@@ -2662,11 +2923,18 @@ document.addEventListener('click', e => {
     const net = cash - comm;
     const takenEl = document.querySelector('[data-taken="' + cid + '"]');
     const taken = takenEl ? takenEl.value === '1' : true;
-    if (!confirm('تُقفل عهدة ' + userName(cid) + ' عليك؟ ' + cnt(list.length, 'شحنة', 'شحنتين', 'شحنات') + ' · تحصيل ' + money(cash) + ' · عمولة ' + money(comm) + ' · صافي للشركة ' + money(taken ? net : cash) + (taken ? ' (استلم المندوب عمولته)' : ' (العمولة تفضل مستحقة للمندوب)'))) return;
+    const inTransit = list.filter(x => x.state === 'قيد التوصيل').length;
+    const inReturn = list.filter(x => x.state === 'قيد المرتجع').length;
+    let msg = 'تُقفل عهدة ' + userName(cid) + ' عليك؟ ' + cnt(list.length, 'شحنة', 'شحنتين', 'شحنات') +
+      ' · تحصيل نقدي ' + money(cash) + ' · عمولة ' + money(comm) + ' · صافي للشركة ' + money(taken ? net : cash) +
+      (taken ? ' (استلم المندوب عمولته)' : ' (العمولة تبقى مستحقة للمندوب)');
+    if (inTransit) msg += '\n\nتنبيه: ' + cnt(inTransit, 'شحنة', 'شحنتان', 'شحنات') + ' ما زالت في الطريق ولم تُسلَّم، وستعود إلى المخزن مع هذه العهدة.';
+    if (inReturn) msg += '\nتنبيه: ' + cnt(inReturn, 'شحنة', 'شحنتان', 'شحنات') + ' مرتجعة ستُسجَّل في مخزن المرتجعات.';
+    if (!confirm(msg)) return;
     list.forEach(x => {
       x.holder = me.id; x.custodyTs = now();
       if (x.state === 'تم التسليم') { x.comm = commFor(cu, x.cod); x.commTaken = taken ? 1 : 0; }
-      x.hist.push({ ts: now(), by: me.name, text: 'عهدة اتحولت لـ ' + me.name + (x.comm ? ' · عمولة ' + money(x.comm) : '') });
+      x.hist.push({ ts: now(), by: me.name, text: 'عهدة حُوّلت إلى ' + me.name + (x.comm ? ' · عمولة ' + money(x.comm) : '') });
     });
     db.custodies = db.custodies || [];
     const recId = uid();
@@ -2675,8 +2943,8 @@ document.addEventListener('click', e => {
       db.commLedger = db.commLedger || [];
       db.commLedger.unshift({ id: uid(), ts: now(), courierId: cid, amount: comm, custodyId: recId, settled: 0 });
     }
-    logAct('قفل عهدة ' + userName(cid) + ' وحوّلها لـ ' + me.name + ' — تحصيل ' + money(cash) + '، عمولة ' + money(comm) + (taken ? ' اخصمت' : ' مستحقة للمندوب'));
-    notify(['manager'], 'عهدة اتحولت من ' + userName(cid) + ' لـ ' + me.name + ' — تحصيل ' + money(cash) + '، عمولة ' + money(comm) + (taken ? ' اخصمت' : ' هتفضل مستحقة'));
+    logAct('قفل عهدة ' + userName(cid) + ' وحوّلها لـ ' + me.name + ' — تحصيل ' + money(cash) + '، عمولة ' + money(comm) + (taken ? ' خُصمت' : ' مستحقة للمندوب'));
+    notify(['manager'], 'عهدة حُوّلت من ' + userName(cid) + ' لـ ' + me.name + ' — تحصيل ' + money(cash) + '، عمولة ' + money(comm) + (taken ? ' خُصمت' : ' ستبقى مستحقة'));
     render(); return;
   }
   if (t = e.target.closest('[data-settlecomm]')) {
@@ -2710,7 +2978,7 @@ document.addEventListener('click', e => {
     db.custodies = db.custodies || [];
     db.custodies.unshift({ id: uid(), ts: now(), type: 'receive', from: uid2, to: me.id, by: me.name, orders: list.length, cash: cash });
     logAct('استلم عهدة ' + userName(uid2) + ' — ' + list.length + ' شحنة، ' + money(cash));
-    notify(['manager'], 'عهدة اتستلمت من ' + userName(uid2) + ' — ' + list.length + ' شحنة، ' + money(cash));
+    notify(['manager'], 'عهدة استُلمت من ' + userName(uid2) + ' — ' + list.length + ' شحنة، ' + money(cash));
     render(); return;
   }
   if (t = e.target.closest('[data-saveterms]')) {
@@ -2753,7 +3021,7 @@ document.addEventListener('click', e => {
     if (!can('prices.manage')) return;
     const id = Number(t.dataset.dellist);
     const l = db.priceLists.find(v => v.id === id);
-    if (!l || !confirm('تحذف قائمة ' + l.name + '؟ التجار المرتبطين بيها هيفضلوا بدون قائمة.')) return;
+    if (!l || !confirm('تحذف قائمة ' + l.name + '؟ التجار المرتبطون بها سيبقون بدون قائمة.')) return;
     logAct('حذف قائمة أسعار ' + l.name);
     db.priceLists = db.priceLists.filter(v => v.id !== id);
     db.users.forEach(u => { if (u.priceList === id) u.priceList = 0; });
@@ -2777,12 +3045,12 @@ document.addEventListener('click', e => {
     if (s !== x.state && NEXT[x.state].indexOf(s) < 0) { $('#loginErr').textContent = ''; alert('التحويل من ' + x.state + ' إلى ' + s + ' غير مسموح'); return; }
     if (s !== x.state) {
       x.state = s;
-      x.hist.push({ ts: now(), by: me.name, text: 'الحالة بقت ' + s });
+      x.hist.push({ ts: now(), by: me.name, text: 'الحالة أصبحت ' + s });
       logAct('غيّر حالة ' + code(x) + ' لـ ' + s);
       const outNow = (s === 'قيد التوصيل' && x.courierId);
       notify(['manager', 'staff', 'merchant'],
         outNow
-          ? 'أوردر ' + code(x) + ' خارج للتوصيل مع ' + userName(x.courierId) + ' — ' + (courierPhoneOf(x) || 'بدون رقم')
+          ? 'الشحنة ' + code(x) + ' خارجة للتوصيل مع ' + userName(x.courierId) + ' — ' + (courierPhoneOf(x) || 'بدون رقم')
           : 'تغيير حالة ' + code(x) + ' لـ ' + s,
         [x.merchantId]);
     }
@@ -2795,8 +3063,7 @@ document.addEventListener('click', e => {
     x.hist.push({ ts: now(), by: me.name, text: n }); render(); return;
   }
   if (t = e.target.closest('[data-delhist]')) {
-    if (!canSeeHistory()) return;
-    if (me.role !== 'manager') return;
+    if (!can('history.delete')) return;
     const x = db.orders.find(v => v.id == t.dataset.delhist);
     if (!x || !x.hist.length) return;
     const last = x.hist[x.hist.length - 1];
@@ -2809,9 +3076,9 @@ document.addEventListener('click', e => {
     if (!x) return;
     const hasMoney = x.state === 'تم التسليم' || x.cash || x.paid;
     if (!confirm('تحذف الطلب ' + code(x) + ' نهائيًا؟' +
-      (hasMoney ? '\n\nهذا الطلب فيه تحصيل ' + money(x.cod) + (x.paid ? ' ودُفع للتاجر' : '') +
+      (hasMoney ? '\n\nهذا الطلب به تحصيل ' + money(x.cod) + (x.paid ? ' ودُفع للتاجر' : '') +
         ' — إذا حذفته فسيخرج من كل الحسابات والكشوف، ولا يمكن التراجع.' : ''))) return;
-    logAct('حذف الطلب ' + code(x) + (hasMoney ? ' — كان فيه تحصيل ' + money(x.cod) : ''));
+    logAct('حذف الطلب ' + code(x) + (hasMoney ? ' — كان به تحصيل ' + money(x.cod) : ''));
     db.orders = db.orders.filter(v => v.id != x.id);
     db.view = 'ship'; render(); return;
   }
@@ -2831,9 +3098,9 @@ document.addEventListener('click', e => {
     const x = db.orders.find(v => v.id == t.dataset.recvret);
     if (!x || x.state !== 'قيد المرتجع') return;
     x.state = 'مرتجع';
-    x.hist.push({ ts: now(), by: me.name, text: 'المرتجع وصل مخزن المرتجعات' });
+    x.hist.push({ ts: now(), by: me.name, text: 'وصل المرتجع إلى مخزن المرتجعات' });
     logAct('استلم مرتجع ' + code(x) + ' في المخزن');
-    notify(['manager', 'staff', 'merchant'], 'مرتجع ' + code(x) + ' وصل المخزن', [x.merchantId]);
+    notify(['manager', 'staff', 'merchant'], 'مرتجع ' + code(x) + ' وصل إلى المخزن', [x.merchantId]);
     render(); return;
   }
   if (t = e.target.closest('[data-tomerchant]')) {
@@ -2842,7 +3109,7 @@ document.addEventListener('click', e => {
     if (!x || x.state !== 'مرتجع' || x.toMerchant) return;
     x.toMerchant = 1;
     x.hist.push({ ts: now(), by: me.name, text: 'المرتجع رجع للتاجر' });
-    logAct('رجّع مرتجع ' + code(x) + ' للتاجر ' + userName(x.merchantId));
+    logAct('أعاد مرتجعًا ' + code(x) + ' للتاجر ' + userName(x.merchantId));
     notify(['manager', 'staff', 'merchant'], 'مرتجع ' + code(x) + ' رجع للتاجر', [x.merchantId]);
     render(); return;
   }
@@ -2875,7 +3142,7 @@ document.addEventListener('click', e => {
       x.hist.push({ ts: now(), by: me.name, text: 'تم دفع مستحقات التاجر ' + money((x.cod || 0) - (x.fee || 0)) + ' (تسوية)' });
     });
     db.lastSettle = { merchantId: mid, ts: now(), by: me.name, count: list.length, total: total, ids: list.map(x => x.id) };
-    logAct('سوّى حساب ' + mu.name + ': ' + money(total) + ' عن ' + list.length + ' أوردر');
+    logAct('سوّى حساب ' + mu.name + ': ' + money(total) + ' عن ' + list.length + ' شحنة');
     notify(['merchant'], 'دُفع لك ' + money(total) + ' عن ' + cnt(list.length, 'طلب', 'طلبان', 'طلبات'), [mid]);
     notify(['manager'], 'تسوية تاجر: ' + mu.name + ' — ' + money(total));
     render(); return;
@@ -2919,6 +3186,7 @@ document.addEventListener('click', e => {
     const drafts = items.map(x => ({
       id: uid(), merchantId: x.merchantId,
       cust: { name: x.name, phone: x.phone, phone2: x.phone2 || '', gov: x.gov, area: x.area || '', addr: x.addr },
+      desc: x.desc || '',
       cod: x.cod, fee: x.fee, state: 'مرفوع', courierId: 0, branchId: me.branch || 1, moveTo: 0, reason: '', cash: 0, paid: 0, attempts: [],
       hist: [{ ts: now(), by: me.name, text: 'رفع بوليصة من ملف استيراد' }]
     }));
@@ -2927,7 +3195,7 @@ document.addEventListener('click', e => {
       const n = drafts.length;
       db.imp = { items: [], bad: 0, done: n, error: '' };
       logAct('استورد ' + n + ' بوليصة من ملف CSV');
-      notify(['manager', 'staff'], n + ' بوليصة اتستوردت من ملف');
+      notify(['manager', 'staff'], n + ' بوليصة استُوردت من ملف');
       render();
     };
     if (!FB_ONLINE || !FBX) { fin(numsLocal(drafts.length)); return; }
@@ -2941,33 +3209,31 @@ document.addEventListener('click', e => {
   if (t = e.target.closest('[data-rperiod]')) {
     if (!can('report.view')) return;
     const from = db.rfrom || now().slice(0, 10), to = db.rto || now().slice(0, 10);
-    const period = db.orders.filter(x => { const d2 = dayOf((x.hist[0] || {}).ts); return d2 >= from && d2 <= to; });
+    const period = myOrders().filter(x => { const d2 = dayOf((x.hist[0] || {}).ts); return d2 >= from && d2 <= to; });
     const done = period.filter(x => x.state === 'تم التسليم');
     const collected = done.reduce((a, x) => a + (x.cod || 0), 0);
     const fees = done.reduce((a, x) => a + (x.fee || 0), 0);
     const commTaken = done.filter(x => x.cash && x.commTaken).reduce((a, x) => a + (x.comm || 0), 0);
     const commPaid = (db.custodies || []).filter(c => c.type === 'commission' && String(c.ts || '').slice(0, 10) >= from && String(c.ts || '').slice(0, 10) <= to).reduce((a, c) => a + (c.cash || 0), 0);
     const paidOut = done.filter(x => x.paid).reduce((a, x) => a + (x.cod || 0) - (x.fee || 0), 0);
-    const withCourier = db.orders.filter(x => x.state === 'تم التسليم' && !x.cash && !x.holder).reduce((a, x) => a + (x.cod || 0), 0);
-    const withStaff = db.orders.filter(x => x.holder).reduce((a, x) => a + cashOf([x]), 0);
+    const withCourier = myOrders().filter(x => x.state === 'تم التسليم' && !x.cash && !x.holder).reduce((a, x) => a + (x.cod || 0), 0);
+    const withStaff = myOrders().filter(x => x.holder).reduce((a, x) => a + cashOf([x]), 0);
     const owedCouriers = db.users.filter(u => u.role === 'courier').reduce((a, u) => a + courierOwed(u.id), 0);
-    const owedMerchants = db.orders.filter(x => x.state === 'تم التسليم' && !x.paid).reduce((a, x) => a + (x.cod || 0) - (x.fee || 0), 0);
+    const owedMerchants = myOrders().filter(x => x.state === 'تم التسليم' && !x.paid).reduce((a, x) => a + (x.cod || 0) - (x.fee || 0), 0);
     $('#printArea').innerHTML = wbBox('تقرير التحصيل والعهد', [
       ['من', from], ['لـ', to],
       ['بوالص في الفترة', String(period.length)],
       ['تسليمات', String(done.length)],
       ['مرتجعات', String(period.filter(x => x.state === 'مرتجع' || x.state === 'قيد المرتجع').length)]
-    ], done.map(x => [code(x), x.cust.name, money(x.cod), money(x.fee), money((x.cod || 0) - (x.fee || 0))]), [
-      ['تحصيل اتسلم', money(collected)],
-      ['شحن الشركة', money(fees)],
-      ['عمولة المندوبين (مخصومة + مصروفة)', money(commTaken + commPaid)],
-      ['دُفع للتجار', money(paidOut)],
-      ['صافي الشركة من المسلّم', money(companyNetOf(done))],
-      ['فلوس مع المندوبين', money(withCourier)],
-      ['فلوس مع الموظفين', money(withStaff)],
-      ['مستحق للمندوبين', money(owedCouriers)],
-      ['مستحق للتجار', money(owedMerchants)]
-    ]);
+    ], done.map(x => canFee() ? [code(x), x.cust.name, money(x.cod), money(x.fee), money((x.cod || 0) - (x.fee || 0))] : [code(x), x.cust.name, money(x.cod)]),
+    [['المُحصَّل', money(collected)]]
+      .concat(canFee() ? [['شحن الشركة', money(fees)]] : [])
+      .concat([['عمولة المندوبين (مخصومة + مصروفة)', money(commTaken + commPaid)]])
+      .concat(canFee() ? [['دُفع للتجار', money(paidOut)], ['صافي الشركة من المسلّم', money(companyNetOf(done))]] : [])
+      .concat([['أموال مع المندوبين', money(withCourier)],
+        ['أموال مع الموظفين', money(withStaff)],
+        ['مستحق للمندوبين', money(owedCouriers)]])
+      .concat(canFee() ? [['مستحق للتجار', money(owedMerchants)]] : []));
     window.print(); return;
   }
   if (t = e.target.closest('[data-csv]')) {
@@ -2978,7 +3244,7 @@ document.addEventListener('click', e => {
     if (me.role !== 'merchant' || !can('report.view')) return;
     const mine = db.orders.filter(x => x.merchantId === me.id);
     downloadText('meteors-my-orders-' + now().slice(0, 10) + '.csv', csvMine(mine));
-    logAct('نزّل شحناته CSV (' + mine.length + ' أوردر)');
+    logAct('نزّل شحناته CSV (' + mine.length + ' شحنة)');
     save(); return;
   }
   if (t = e.target.closest('[data-print]')) {
@@ -2998,7 +3264,7 @@ document.addEventListener('click', e => {
     const ids = [];
     document.querySelectorAll('[data-wpick]:checked').forEach(el => ids.push(Number(el.dataset.wpick)));
     const list = ids.map(id => db.orders.find(x => x.id === id)).filter(canPrintOrder);
-    if (!list.length) { alert('اختر طلبًا واحدًا على الأقل من عمود الطباعة.'); return; }
+    if (!list.length) { alert('اختر شحنة واحدة على الأقل من عمود التحديد.'); return; }
     printWaybills(list); return;
   }
   if (t = e.target.closest('[data-wblast]')) {
@@ -3026,7 +3292,7 @@ document.addEventListener('click', e => {
     x.hist.push({ ts: now(), by: me.name, text: 'محاولة تسليم (' + x.attempts.length + ' من ' + mx + '): ' + reason });
     notify(['manager', 'staff'], 'محاولة تسليم ' + code(x) + ' — ' + reason);
     notify(['merchant'], 'محاولة تسليم فاشلة على ' + code(x) + ' — ' + reason, [x.merchantId]);
-    if (x.attempts.length >= mx) notify(['manager'], code(x) + ' وصل ' + x.attempts.length + ' محاولات تسليم، محتاج قرار مرتجع');
+    if (x.attempts.length >= mx) notify(['manager'], code(x) + ' وصل ' + x.attempts.length + ' محاولات تسليم، يحتاج قرار مرتجع');
     render(); return;
   }
   if (t = e.target.closest('[data-deliver]')) {
@@ -3038,7 +3304,7 @@ document.addEventListener('click', e => {
     const heldNow = db.orders.filter(v => v.courierId === me.id && v.state === 'تم التسليم' && !v.cash).reduce((a, v) => a + (v.cod || 0), 0);
     if (lim && heldNow > lim) notify(['manager'], 'المندوب ' + me.name + ' معه ' + money(heldNow) + '، فوق حده الأقصى');
     logAct('سلّم ' + code(x) + ' وحصّل ' + money(x.cod));
-    notify(['manager', 'staff', 'merchant'], 'المندوب سلّم أوردر ' + code(x), [x.merchantId]);
+    notify(['manager', 'staff', 'merchant'], 'المندوب سلّم الشحنة ' + code(x), [x.merchantId]);
     render(); return;
   }
   if (t = e.target.closest('[data-return]')) {
@@ -3048,10 +3314,10 @@ document.addEventListener('click', e => {
     const sel = document.querySelector('#retSel') || document.querySelector('[data-retcard="' + x.id + '"]');
     const r = String((sel && sel.value) || retReasons()[0] || '').trim();
     if (!r) { alert('اختر سبب الإرجاع أولًا.'); return; }
-    if (!confirm('ترجّع الشحنة ' + code(x) + ' بسبب «' + r + '»؟')) return;
+    if (!confirm('إرجاع الشحنة ' + code(x) + ' بسبب «' + r + '»؟')) return;
     x.state = 'قيد المرتجع'; x.reason = r; x.hist.push({ ts: now(), by: me.name, text: 'مرتجع: ' + r });
-    logAct('رجّع أوردر ' + code(x) + ': ' + r);
-    notify(['manager', 'staff', 'merchant'], 'المندوب رجّع أوردر ' + code(x) + ' — ' + r, [x.merchantId]);
+    logAct('أعاد الطلب ' + code(x) + ': ' + r);
+    notify(['manager', 'staff', 'merchant'], 'المندوب أعاد الطلب ' + code(x) + ' — ' + r, [x.merchantId]);
     render(); return;
   }
 });
@@ -3065,7 +3331,7 @@ document.addEventListener('submit', e => {
     const govIn = String(f.get('cgov') || '').trim();
     const listFee = feeFor(merchantId, govIn);
     const feeIn = Number(f.get('fee')) || 0;
-    const feeOut = canOverrideFee() ? feeIn : (listFee || feeIn);
+    const feeOut = (canFee() && canOverrideFee()) ? feeIn : (listFee || feeIn);
     if (me.role === 'merchant' && !(feeOut > 0)) {
       alert('هذه المحافظة غير مغطاة في قائمة أسعارك. تواصل مع الشركة قبل رفع البوليصة.');
       return;
@@ -3073,18 +3339,19 @@ document.addEventListener('submit', e => {
     const ph1 = normPhone(f.get('cphone'));
     const ph2 = normPhone(f.get('cphoneB'));
     if (!phoneOk(ph1)) { alert(PHONE_MSG); return; }
-    if (String(f.get('cphoneB') || '').trim() && !phoneOk(ph2)) { alert('رقم الموبايل الثاني: ' + PHONE_MSG); return; }
+    if (String(f.get('cphoneB') || '').trim() && !phoneOk(ph2)) { alert('رقم الهاتف الثاني: ' + PHONE_MSG); return; }
     const draft = {
       id: uid(), merchantId: merchantId,
       cust: { name: f.get('cname'), phone: ph1, phone2: ph2, gov: f.get('cgov'), area: String(f.get('carea') || '').trim(), addr: f.get('caddr') },
+      desc: String(f.get('desc') || '').trim(),
       cod: Number(f.get('cod')) || 0, fee: feeOut, state: 'مرفوع', courierId: 0, branchId: me.branch || 1, moveTo: 0, reason: '', cash: 0, paid: 0, attempts: [],
       hist: [{ ts: now(), by: me.name, text: 'تم رفع البوليصة' }]
     };
     const done = nums => {
       db.orders.push(Object.assign({}, draft, { num: nums[0] }));
-      logAct('رفع بوليصة ' + code(db.orders[db.orders.length - 1]) + ' لـ ' + userName(merchantId) + ' بمبلغ ' + money(feeOut));
+      logAct('رفع بوليصة ' + code(db.orders[db.orders.length - 1]) + ' لـ ' + userName(merchantId) + (canFee() ? ' بمبلغ ' + money(feeOut) : ''));
       notify(['manager', 'staff'], 'بوليصة جديدة من ' + (me.role === 'merchant' ? me.name : userName(merchantId)) +
-        (listFee && feeOut !== listFee ? ' — سعر شحن مخصص ' + money(feeOut) + ' بدل ' + money(listFee) : ''));
+        (canFee() && listFee && feeOut !== listFee ? ' — سعر شحن مخصص ' + money(feeOut) + ' بدل ' + money(listFee) : ''));
       db.view = me.role === 'merchant' ? 'mdash' : 'ship';
       render();
     };
@@ -3099,7 +3366,7 @@ document.addEventListener('submit', e => {
       } else { alert(msg); }
     };
     if (!FB_ONLINE || !FBX) { done(numsLocal(1)); return; }
-    if (btn) { btn.disabled = true; btn.textContent = 'بيتحفظ…'; }
+    if (btn) { btn.disabled = true; btn.textContent = 'جارٍ الحفظ…'; }
     fbCreateOrders([draft]).then(nums => { done(nums); })
       .catch(err => {
         console.warn('create order', (err && (err.code || err.message)) || err);
@@ -3113,7 +3380,7 @@ document.addEventListener('submit', e => {
     if (!x || !canEditOrder(x)) { db.edit = 0; render(); return; }
     const f = new FormData(e.target);
     const fields = [], ch = [];
-    [['cname', 'name', 'اسم العميل'], ['cphone', 'phone', 'الموبايل'], ['cphoneB', 'phone2', 'موبايل ٢'], ['cgov', 'gov', 'المحافظة'], ['carea', 'area', 'المنطقة'], ['caddr', 'addr', 'العنوان']].forEach(function (k) {
+    [['cname', 'name', 'اسم العميل'], ['cphone', 'phone', 'الهاتف'], ['cphoneB', 'phone2', 'هاتف ٢'], ['cgov', 'gov', 'المحافظة'], ['carea', 'area', 'المنطقة'], ['caddr', 'addr', 'العنوان']].forEach(function (k) {
       const raw = f.get(k[0]);
       if (raw === null || raw === undefined) return;
       const v = String(raw);
@@ -3123,18 +3390,26 @@ document.addEventListener('submit', e => {
         ch.push(k[2] + ': ' + (was || '—') + ' ← ' + (v || '—'));
       }
     });
+    const descNow = String(f.get('desc') === null ? (x.desc || '') : f.get('desc')).trim();
+    if (String(x.desc || '') !== descNow) {
+      fields.push({ key: 'desc', label: 'وصف المنتج', from: String(x.desc || ''), to: descNow });
+      ch.push('وصف المنتج: ' + (x.desc || '—') + ' ← ' + (descNow || '—'));
+    }
     const cod = Number(f.get('cod')) || 0;
     const govNow = String(f.get('cgov') || x.cust.gov);
     const listFee2 = feeFor(x.merchantId, govNow);
-    const feeIn2 = Number(f.get('fee')) || 0;
-    const fee = canOverrideFee() ? feeIn2 : (listFee2 || feeIn2);
+    const hasFeeIn = f.get('fee') !== null && f.get('fee') !== undefined;
+    const feeIn2 = hasFeeIn ? (Number(f.get('fee')) || 0) : (x.fee || 0);
+    const fee = hasFeeIn
+      ? ((canFee() && canOverrideFee()) ? feeIn2 : (listFee2 || feeIn2))
+      : (govNow !== String(x.cust.gov || '') && listFee2 ? listFee2 : (x.fee || 0));
     if (cod !== (x.cod || 0)) {
       fields.push({ key: 'cod', label: 'المبلغ المطلوب', from: x.cod || 0, to: cod, money: true });
       ch.push('المبلغ المطلوب: ' + money(x.cod) + ' ← ' + money(cod));
     }
     if (fee !== (x.fee || 0)) {
       fields.push({ key: 'fee', label: 'سعر الشحن', from: x.fee || 0, to: fee, money: true });
-      ch.push('سعر الشحن: ' + money(x.fee) + ' ← ' + money(fee) + (listFee2 && fee !== listFee2 ? ' (قائمة: ' + money(listFee2) + ')' : ''));
+      if (canFee()) ch.push('سعر الشحن: ' + money(x.fee) + ' ← ' + money(fee) + (listFee2 && fee !== listFee2 ? ' (قائمة: ' + money(listFee2) + ')' : ''));
     }
     if (!fields.length) { db.edit = 0; render(); return; }
     // التاجر بعد «مرفوع»: طلب موافقة، لا تعديل مباشر
@@ -3142,15 +3417,16 @@ document.addEventListener('submit', e => {
       if (pendingEdit(x.id)) { alert('يوجد طلب تعديل على هذا الطلب في انتظار الموافقة بالفعل.'); db.edit = 0; render(); return; }
       db.edits = db.edits || [];
       db.edits.unshift({ id: uid(), ts: now(), orderId: x.id, merchantId: me.id, by: me.name, byId: me.id, status: 'pending', fields: fields });
-      x.hist.push({ ts: now(), by: me.name, text: 'طلب تعديل من التاجر — مستني موافقة (' + ch.join(' | ') + ')' });
+      x.hist.push({ ts: now(), by: me.name, text: 'طلب تعديل من التاجر — بانتظار الموافقة (' + ch.join(' | ') + ')' });
       logAct('طلب تعديل على ' + code(x) + ' من ' + me.name + ': ' + ch.join(' | '));
-      notify(['manager', 'staff'], 'طلب تعديل من ' + me.name + ' على ' + code(x) + ' — مستني موافقة');
+      notify(['manager', 'staff'], 'طلب تعديل من ' + me.name + ' على ' + code(x) + ' — بانتظار الموافقة');
       db.edit = 0; db.view = 'mdash'; render();
-      alert('طلبك اتبعت للشركة ومستني موافقة. الأوردر زي ما هو لحد ما حد يوافق.');
+      alert('أُرسل طلبك إلى الشركة وهو بانتظار الموافقة. يبقى الطلب كما هو حتى تتم الموافقة.');
       return;
     }
     fields.forEach(function (fd) {
       if (fd.key === 'cod' || fd.key === 'fee') x[fd.key] = Number(fd.to) || 0;
+      else if (fd.key === 'desc') x.desc = String(fd.to);
       else x.cust[fd.key] = String(fd.to);
     });
     x.hist.push({ ts: now(), by: me.name, text: 'تعديل بيانات — ' + ch.join(' | ') });
@@ -3203,50 +3479,58 @@ document.addEventListener('submit', e => {
   }
   if (e.target.id === 'uf') {
     e.preventDefault();
-    if (!can('users.manage')) return;
+    if (!can('users.add')) return;
     const f = new FormData(e.target);
     const name = String(f.get('uname') || '').trim();
     const role = String(f.get('urole') || 'staff');
     if (!name) return;
+    const appRole = FB_ONLINE ? (FB_APP_ROLE[role] || 'staff') : role;
+    if (!mayAddRole(appRole)) { alert('لا تملك صلاحية إنشاء حساب بدور ' + (ROLE[appRole] || role) + '.'); return; }
+    const reqPerms = [];
+    f.forEach((v, k) => { if (k.indexOf('perm:') === 0 && v) reqPerms.push(k.slice(5)); });
+    if (me.role !== 'manager') {
+      const extra = reqPerms.filter(k => grantablePerms().indexOf(k) < 0);
+      if (extra.length) { alert('لا يمكنك منح صلاحية لا تملكها: ' + extra.map(permLabel).join('، ')); return; }
+    }
     if (FB_ONLINE) {
       const emailIn = String(f.get('uemail') || '').trim();
       const phoneIn = String(f.get('uphone') || '').trim();
       const userIn = String(f.get('uusername') || '').trim().toLowerCase();
       const pass = String(f.get('upass') || '');
       if (!FB_ROLE_LABEL[role]) return;
+      if (phoneIn && !phoneOk(phoneIn)) { alert(PHONE_MSG); return; }
       if (pass.length < 6) { alert('كلمة المرور يجب ألا تقل عن ٦ أحرف.'); return; }
       if (!emailIn && !phoneIn && !userIn) { alert('اكتب بريدًا إلكترونيًا أو رقم هاتف أو اسم مستخدم، فبها يتم الدخول.'); return; }
       const pKey = phoneIn ? normIdent(phoneIn) : '';
       const uKey = userIn || '';
-      const dupe = db.users.some(u => (pKey && u.phone && normIdent(u.phone) === pKey) || (uKey && String(u.username || '').toLowerCase() === uKey));
-      if (dupe) { alert(pKey && db.users.some(u => u.phone && normIdent(u.phone) === pKey) ? 'رقم الموبايل مستخدم بالفعل لحساب آخر.' : 'اسم المستخدم مستخدم بالفعل.'); return; }
-      const perms = [];
-      f.forEach((v, k) => { if (k.indexOf('perm:') === 0 && v) perms.push(k.slice(5)); });
+      const dupe = db.users.some(u => (pKey && u.phone && normPhone(u.phone) === normPhone(pKey)) || (uKey && String(u.username || '').toLowerCase() === uKey));
+      if (dupe) { alert(pKey && db.users.some(u => u.phone && normPhone(u.phone) === normPhone(pKey)) ? 'رقم الهاتف مستخدم بالفعل لحساب آخر.' : 'اسم المستخدم مستخدم بالفعل.'); return; }
+      const perms = reqPerms.slice();
       const recIn = Number(f.get('urecid')) || 0;
       const newId = recIn || uid();
       const btn = e.target.querySelector('button[type="submit"]');
       const reset = () => { if (btn) { btn.disabled = false; btn.textContent = 'إضافة'; } };
-      if (btn) { btn.disabled = true; btn.textContent = 'بيتعمل…'; }
+      if (btn) { btn.disabled = true; btn.textContent = 'جارٍ التنفيذ…'; }
       Promise.all([pKey ? fbIdentTaken(pKey) : false, uKey ? fbIdentTaken(uKey) : false]).then(res => {
-        if (res[0]) { reset(); alert('رقم الموبايل مستخدم بالفعل لحساب آخر.'); return; }
+        if (res[0]) { reset(); alert('رقم الهاتف مستخدم بالفعل لحساب آخر.'); return; }
         if (res[1]) { reset(); alert('اسم المستخدم مستخدم بالفعل.'); return; }
         const authEmail = emailIn || ('u' + newId + '@meteors-express.internal');
         return fbCreateUser({
           id: newId, name: name, email: authEmail, emailInternal: !emailIn,
           phone: phoneIn, username: userIn, pass: pass, fbRole: role,
-          on: !!f.get('uon'), branch: Number(f.get('ubranch')) || 1, perms: perms
+          on: !!f.get('uon'), branch: Number(f.get('ubranch')) || 1, perms: perms, createdBy: me.id
         }).then(newUid => {
           const u = {
             id: newId, uid: newUid, name: name, email: authEmail, emailInternal: !emailIn,
             phone: phoneIn, username: userIn, user: userIn || authEmail, pass: '',
             role: FB_APP_ROLE[role] || 'staff', fbRole: role, branch: Number(f.get('ubranch')) || 1,
-            on: !!f.get('uon'), perms: perms
+            on: !!f.get('uon'), perms: perms, addRoles: [], createdBy: me.id
           };
           if (role === 'merchant') { u.priceList = 0; u.terms = ''; if (!perms.length) u.perms = MPERMS_DEFAULT.slice(); }
           if (role === 'sales') u.comm = { mode: 'percent', value: 0 };
           db.users = db.users.filter(x => x.id !== newId);
           db.users.push(u);
-          logAct('أضاف مستخدم ' + name + ' (' + FB_ROLE_LABEL[role] + ')');
+          logAct('أضاف مستخدم ' + name + ' (' + FB_ROLE_LABEL[role] + ')' + (perms.length ? ' بصلاحيات: ' + perms.length : ''));
           notify(['manager'], 'مستخدم جديد: ' + name + ' — ' + FB_ROLE_LABEL[role]);
           render();
         });
@@ -3256,16 +3540,18 @@ document.addEventListener('submit', e => {
     if (!ROLE[role]) return;
     const dPhone = String(f.get('uphone') || '').trim();
     const dUser = String(f.get('uusername') || '').trim().toLowerCase();
+    if (dPhone && !phoneOk(dPhone)) { alert(PHONE_MSG); return; }
     const clash = identConflict(dPhone, dUser, 0);
-    if (clash === 'phone') { alert('رقم الموبايل مستخدم بالفعل لحساب آخر.'); return; }
+    if (clash === 'phone') { alert('رقم الهاتف مستخدم بالفعل لحساب آخر.'); return; }
     if (clash === 'username') { alert('اسم المستخدم مستخدم بالفعل.'); return; }
     const id = uid();
-    const u = { id: id, name: name, user: dUser || ('user' + id), pass: '1234', role: role, branch: Number(f.get('ubranch')) || 1, on: true, phone: dPhone, username: dUser };
-    if (role === 'staff') u.perms = ROLE_PERMS.staff.slice();
+    const u = { id: id, name: name, user: dUser || ('user' + id), pass: '1234', role: role, branch: Number(f.get('ubranch')) || 1, on: true, phone: dPhone, username: dUser, addRoles: [], createdBy: me.id };
     if (role === 'merchant') { u.priceList = 0; u.terms = ''; u.perms = MPERMS_DEFAULT.slice(); }
+    else if (reqPerms.length) u.perms = reqPerms.slice();
+    else if (ROLE_PERMS[role]) u.perms = ROLE_PERMS[role].slice();
     if (role === 'sales') { u.comm = { mode: 'percent', value: 0 }; }
     db.users.push(u);
-    logAct('أضاف مستخدم ' + name + ' (' + ROLE[role] + ')');
+    logAct('أضاف مستخدم ' + name + ' (' + ROLE[role] + ')' + (u.perms ? ' بصلاحيات: ' + u.perms.length : ''));
     notify(['manager'], 'مستخدم جديد: ' + name + ' — ' + ROLE[role]);
     render(); return;
   }
@@ -3298,7 +3584,7 @@ document.addEventListener('submit', e => {
     const email = String(f.get('remail') || '').trim();
     if (!email) return;
     fbResetPw(email).then(() => {
-      alert('اتبعت رابط إعادة التعيين على ' + email + '.');
+      alert('أُرسل رابط إعادة التعيين إلى ' + email + '.');
       db.resetFor = 0; render();
     }).catch(err => alert(fbUserErr(err)));
     return;
@@ -3335,14 +3621,26 @@ document.addEventListener('submit', e => {
   }
   if (e.target.id === 'pf2') {
     e.preventDefault();
-    if (!can('users.manage')) return;
+    if (!canManageUsers()) return;
     const f = new FormData(e.target);
     const u = db.users.find(v => v.id === Number(f.get('uid')));
-    if (!u || u.role === 'manager') return;
-    const plist = u.role === 'merchant' ? MPERMS : PERMS;
+    if (!u || isOwnerUser(u)) return;
+    if (me.role !== 'manager') { alert('لا يمكنك تعديل حساب أعلى منك.'); return; }
+    if (!mayTouchUser(u)) { alert('لا يمكنك تعديل حساب أعلى منك.'); return; }
+    const plist = permsListFor(u);
     const picked = plist.filter(p => f.get('perm:' + p[0])).map(p => p[0]);
-    u.perms = picked;
-    logAct('عدّل صلاحيات ' + u.name + ': ' + picked.length + ' من ' + plist.length);
+    const roles = [];
+    f.forEach((v, k) => { if (k.indexOf('addrole:') === 0 && v) roles.push(k.slice(8)); });
+    if (me.role !== 'manager') {
+      const extra = picked.filter(k => grantablePerms().indexOf(k) < 0);
+      if (extra.length) { alert('لا يمكنك منح صلاحية لا تملكها: ' + extra.map(permLabel).join('، ')); return; }
+      const badRoles = roles.filter(r => delegableRoles().indexOf(r) < 0);
+      if (badRoles.length) { alert('لا يمكنك منح دور لا تملكه: ' + badRoles.map(r => ROLE[r] || r).join('، ')); return; }
+    }
+    u.perms = u.role === 'manager' ? picked.filter(function (k) { return k === 'fee.view'; }) : picked;
+    u.addRoles = u.role === 'manager' ? [] : roles.filter(r => ADD_ROLES.indexOf(r) >= 0);
+    logAct('عدّل صلاحيات ' + u.name + ': ' + picked.length + ' من ' + plist.length +
+      (u.addRoles.length ? '، ينشئ: ' + u.addRoles.map(r => ROLE[r] || r).join('، ') : ''));
     render(); return;
   }
   if (e.target.id === 'prof') {
@@ -3385,7 +3683,7 @@ document.addEventListener('submit', e => {
     e.preventDefault();
     const f = new FormData(e.target);
     db.pickups.unshift({ id: uid(), merchantId: me.id, note: f.get('note'), ts: now(), status: 'new', courierId: 0 });
-    notify(['manager', 'staff'], 'طلب بيك اب من ' + me.name);
+    notify(['manager', 'staff'], 'طلب استلام من ' + me.name);
     render(); return;
   }
 });
@@ -3426,7 +3724,7 @@ $('#outBtn').addEventListener('click', async () => {
 $('#loginUserBtn').addEventListener('click', () => {
   const id = Number($('#loginUser').value);
   const u = db.users.find(x => x.id === id && x.on);
-  if (!u) { $('#loginErr').textContent = 'اختار حساب من القائمة.'; return; }
+  if (!u) { $('#loginErr').textContent = 'اختر حسابًا من القائمة.'; return; }
   $('#loginErr').textContent = '';
   me = u; db.view = ''; clearSearch(); sessionStorage.setItem(SKEY, u.id); render();
 });
@@ -3440,11 +3738,22 @@ $('#login').addEventListener('click', e => {
   me = u; db.view = ''; clearSearch(); sessionStorage.setItem(SKEY, u.id); render();
 });
 
+// عدد المحدد في كل جدول، وزر الطباعة يحمل العدد الحالي
+function syncPickCounts() {
+  document.querySelectorAll('[data-countgrp]').forEach(function (el) {
+    el.textContent = document.querySelectorAll('input.pick[data-pickgrp="' + el.dataset.countgrp + '"]:checked').length;
+  });
+  const b = document.querySelector('#wpickBtn');
+  if (b) {
+    const n = document.querySelectorAll('input.pick[data-pickgrp="ship"]:checked').length;
+    b.textContent = n ? 'طباعة المحدد (' + n + ')' : 'طباعة المحدد';
+    b.classList.toggle('off', !n);
+  }
+}
+
 document.addEventListener('change', e => {
   if (e.target.classList && e.target.classList.contains('pick')) {
-    const n = document.querySelectorAll('[data-pick]:checked').length;
-    const el = document.querySelector('#pickCount');
-    if (el) el.textContent = n;
+    syncPickCounts();
     return;
   }
   if (e.target.id === 'impFile') {
@@ -3474,7 +3783,7 @@ document.addEventListener('change', e => {
   const note = form.querySelector('#feeNote');
   if (note) note.textContent = v > 0
     ? 'سعر الشحن ' + money(v) + ' لمحافظة ' + gov + ' من قائمة أسعارك.'
-    : (gov ? 'هذه المحافظة غير مغطاة في قائمة أسعارك. تواصل مع الشركة.' : 'سعر الشحن بيتحدد من قائمة أسعار الشركة حسب المحافظة.');
+    : (gov ? 'هذه المحافظة غير مغطاة في قائمة أسعارك. تواصل مع الشركة.' : 'يُحدَّد سعر الشحن من قائمة أسعار الشركة حسب المحافظة.');
 });
 
 let searchTimer = null;
@@ -3521,7 +3830,7 @@ document.addEventListener('input', e => {
   });
 });
 
-// تسجيل الـ service worker: يشتغل من أي مكان على الويب (GitHub Pages أو مجلد)، ومش بيشتغل من ملف على الجهاز
+// تسجيل service worker: يعمل من أي مكان على الويب (GitHub Pages أو مجلد)، ولا يعمل من ملف على الجهاز
 // إذا نزلت نسخة جديدة على السيرفر، يعرض البرنامج المحفوظ فورًا ويجلب الجديد في الخلفية ثم يعيد التحميل مرة واحدة
 if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
   navigator.serviceWorker.addEventListener('message', e => {
@@ -3535,7 +3844,7 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
     navigator.serviceWorker.register('sw.js')
       .then(r => { try { r.update(); } catch (e) { } })
       .catch(() => { });
-    // فحص النسخة: بنقرا app.js من السيرفر ونقارن البصمة — لو اتغيرت بنعيد التحميل مرة واحدة
+    // فحص النسخة: نقرأ app.js من الخادم ونقارن البصمة — إذا تغيّرت نعيد التحميل مرة واحدة
     setTimeout(() => {
       fetch('app.js', { cache: 'no-store' }).then(r => r.ok ? r.text() : '').then(t => {
         if (!t || t.indexOf("const BUILD = '" + BUILD + "'") >= 0) return;
@@ -3559,7 +3868,7 @@ themeBtn.addEventListener('click', () => {
 
 /* ===== Firebase — مشروع meteors-express =====
    يعمل الملف نفسه على الجهاز (تجريبي) عند انقطاع الشبكة أو غياب الإعداد،
-   وبيشتغل على Firestore + Email/Password لو الإعداد موجود. */
+   ويعمل على Firestore وEmail/Password إذا كان الإعداد موجودًا. */
 const FB_CFG = {
   apiKey: 'AIzaSyBDX-k7Jjw9hgyIfC-b2xq_AvUeRPsgDOY',
   authDomain: 'meteors-express.firebaseapp.com',
@@ -3597,8 +3906,8 @@ const FB_PERMS = {
 };
 const FB_COLLS = ['users', 'directory', 'orders', 'pickups', 'edits', 'notifs', 'audit', 'priceLists', 'branches'];
 
-// المعرّف: موبايل (أرقام بس) أو اسم مستخدم (حروف صغيرة) أو إيميل زي ما هو
-// ===== أرقام الموبايل المصرية: 11 رقمًا وتبدأ بـ 01 =====
+// المعرّف: رقم موبايل (أرقام فقط) أو اسم مستخدم (حروف صغيرة) أو بريد إلكتروني كما هو
+// ===== أرقام الهاتف المصرية: 11 رقمًا وتبدأ بـ 01 =====
 const EG_MOBILE = /^01[0-9]{9}$/;
 const PHONE_MSG = 'رقم الهاتف يجب أن يكون 11 رقمًا ويبدأ بـ 01. راجع الرقم وحاول مرة أخرى.';
 // توحيد الشكل: نشيل المسافات والشرطات، ونحوّل +20 أو 0020 إلى 0
@@ -3618,6 +3927,8 @@ function normIdent(v) {
     s = s.replace(/[\s()\-]/g, '');
     if (s.indexOf('00') === 0) s = s.slice(2);
     s = s.replace(/^\+/, '');
+    // ‎+201011112222 و201011112222 و01011112222 معرّف واحد
+    if (s.length === 12 && s.indexOf('20') === 0) s = '0' + s.slice(2);
     return s;
   }
   return s;
@@ -3632,15 +3943,16 @@ function demoFind(ident, pass) {
   return u;
 }
 function identConflict(phone, username, exceptId) {
-  const pk = phone ? normIdent(phone) : '';
+  // يُقارن رقم الهاتف بشكل موحّد (+20 / 0020 / 0) حتى لا يتكرر الرقم نفسه بصيغتين
+  const pk = phone ? normPhone(phone) : '';
   const uk = username ? String(username).trim().toLowerCase() : '';
   const hit = db.users.find(u => u.id !== exceptId && (
-    (pk && u.phone && normIdent(u.phone) === pk) ||
+    (pk && u.phone && normPhone(u.phone) === pk) ||
     (uk && String(u.username || '').toLowerCase() === uk) ||
     (uk && String(u.user || '').toLowerCase() === uk)
   ));
   if (!hit) return '';
-  return (pk && hit.phone && normIdent(hit.phone) === pk) ? 'phone' : 'username';
+  return (pk && hit.phone && normPhone(hit.phone) === pk) ? 'phone' : 'username';
 }
 function fbIdentTaken(key) {
   return FBX.db.collection('identifiers').doc(key).get().then(d => d.exists).catch(() => false);
@@ -3651,8 +3963,15 @@ async function fbSignIn(ident, pass) {
   let email = raw;
   if (raw.indexOf('@') < 0) {
     const key = normIdent(raw);
-    const d = await FBX.db.collection('identifiers').doc(key).get();
-    if (!d.exists) throw { code: 'auth/invalid-credential' };
+    // توافق مع الحسابات القديمة التي حُفظ معرّفها بالصيغة الدولية قبل توحيد الشكل
+    const keys = [key];
+    if (/^0[0-9]{10}$/.test(key)) keys.push('2' + key);
+    let d = null;
+    for (let i = 0; i < keys.length; i++) {
+      d = await FBX.db.collection('identifiers').doc(keys[i]).get();
+      if (d.exists) break;
+    }
+    if (!d || !d.exists) throw { code: 'auth/invalid-credential' };
     email = String((d.data() || {}).email || '');
     if (!email) throw { code: 'auth/invalid-credential' };
   }
@@ -3691,7 +4010,7 @@ function fbDoc(c, x) {
   return d;
 }
 function fbSettings() { return Object.assign({}, db.settings || {}, { seq: db.seq, numStart: numStart() }); }
-// دليل الأسماء: اسم ودور وبس، لكل المستخدمين يقرأوه (التاجر والمندوب مش بيقروا ملفات بعض)
+// دليل الأسماء: الاسم والدور فقط، يقرأه جميع المستخدمين (التاجر والمندوب لا يقرآن ملفات بعضهما)
 function fbDirRows() {
   return (db.users || []).filter(u => u.uid).map(u => ({ id: u.id, name: u.name, role: u.fbRole || 'warehouse', uid: u.uid }));
 }
@@ -3744,7 +4063,7 @@ async function fbFlush() {
   FBX.busy = false;
   if (FBX.again) { FBX.again = false; fbQueue(); }
 }
-// قراءة الأوردرات على صفحات من السيرفر — من الأحدث للأقدم، و«اعرض المزيد» بيكمّل من نفس المكان
+// قراءة الشحنات على صفحات من الخادم — من الأحدث للأقدم، و«اعرض المزيد» يكمل من الموضع نفسه
 const FB_ORDER_PAGE = 500;
 function fbOrdersQuery(after) {
   let q = FBX.db.collection('orders').orderBy('num', 'desc').limit(FB_ORDER_PAGE);
@@ -3764,7 +4083,7 @@ async function fbOrdersCount() {
     return a && a.data ? Number(a.data().count) || 0 : null;
   } catch (e) { return null; }
 }
-// ضم صفحة جديدة للذاكرة من غير تكرار، وبترتيب الأحدث أولاً
+// ضم صفحة جديدة إلى الذاكرة دون تكرار، وترتيب الأحدث أولاً
 function appendOrders(rows) {
   const have = {};
   db.orders.forEach(o => { have[String(o.id)] = 1; });
@@ -3784,8 +4103,8 @@ function loadChip() {
   b.hidden = !on;
   if (!on) return;
   b.textContent = FBX.moreErr
-    ? 'النت قطع — باقي الأوردرات هتتقري لما يرجع'
-    : 'بيقرأ الأوردرات ' + db.orders.length + (FBX.count ? ' من ' + FBX.count : '');
+    ? 'انقطع الاتصال — بقية الطلبات ستُقرأ عند عودة الاتصال'
+    : 'جارٍ قراءة الطلبات ' + db.orders.length + (FBX.count ? ' من ' + FBX.count : '');
 }
 async function fbLoadRest() {
   if (!FB_ONLINE || !FBX || FBX.loading) return;
@@ -3857,6 +4176,7 @@ async function fbLoadAll() {
       phone: u.phone || '', username: u.username || '', emailInternal: !!u.emailInternal,
       role: FB_APP_ROLE[fbRole] || 'staff',
       perms: Array.isArray(u.perms) ? u.perms : (FB_PERMS[fbRole] || []),
+      createdBy: Number(u.createdBy) || 0,
       on: u.on !== false
     });
   });
@@ -3889,7 +4209,7 @@ async function fbSession(u) {
   try { snap = await FBX.db.doc('users/' + u.uid).get(); } catch (e) { snap = null; }
   if (!snap || !snap.exists) { await FBX.auth.signOut(); $('#loginErr').textContent = 'هذا الحساب غير مسجل في الشركة. تواصل مع المدير.'; return; }
   const d = snap.data() || {};
-  if (d.on === false) { await FBX.auth.signOut(); $('#loginErr').textContent = 'الحساب مقفول.'; return; }
+  if (d.on === false) { await FBX.auth.signOut(); $('#loginErr').textContent = 'الحساب موقوف.'; return; }
   FB_ONLINE = true;
   const fbRole = d.role || 'warehouse';
   me = Object.assign({}, d, {
@@ -3905,7 +4225,7 @@ async function fbSession(u) {
   FBX.watch = FBX.db.doc('users/' + u.uid).onSnapshot(s => {
     if (!s.exists || (s.data() || {}).on === false) {
       FBX.auth.signOut();
-      $('#loginErr').textContent = 'حسابك مقفل. تواصل مع المدير.';
+      $('#loginErr').textContent = 'حسابك موقوف. تواصل مع المدير.';
     }
   }, () => { });
   const bp = brandParts();
@@ -3936,7 +4256,8 @@ async function fbCreateUser(d) {
   await FBX.db.collection('users').doc(newUid).set({
     id: d.id, name: d.name, email: d.email, emailInternal: !!d.emailInternal,
     phone: d.phone || '', username: d.username || '',
-    role: d.fbRole, on: d.on !== false, branch: d.branch || 1, perms: d.perms || []
+    role: d.fbRole, on: d.on !== false, branch: d.branch || 1, perms: d.perms || [],
+    createdBy: Number(d.createdBy) || 0
   }, { merge: false });
   await FBX.db.collection('directory').doc(String(d.id)).set({ id: d.id, name: d.name, role: d.fbRole, uid: newUid }, { merge: false });
   const keys = [];
@@ -3953,8 +4274,21 @@ async function fbResetPw(email) {
   try { await sec.auth().sendPasswordResetEmail(email); }
   finally { try { await sec.delete(); } catch (e) { } }
 }
+// شريط ثابت لا يمكن إخفاؤه: تنبيه أن التطبيق يعمل على نسخة محلية
+function localBanner() {
+  if (document.getElementById('localBanner')) return;
+  const d = document.createElement('div');
+  d.id = 'localBanner';
+  d.setAttribute('role', 'alert');
+  d.textContent = 'نسخة محلية على هذا الجهاز: البيانات لا تُحفظ على الشركة، وأي تعديل سيُستبدل عند أول اتصال بالإنترنت.';
+  d.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:99999;background:#B3261E;color:#fff;' +
+    'font:700 13px/1.5 system-ui,"Segoe UI",Tahoma,sans-serif;text-align:center;padding:8px 14px;direction:rtl';
+  document.body.appendChild(d);
+  document.body.style.paddingTop = (d.offsetHeight + 8) + 'px';
+}
 function fbStart() {
   if (!FBX) {
+    localBanner();
     // وضع العرض (?demo=1): الدخول بحساب مما يلي — غير ظاهر وغير متاح بدون الرابط
     const n0 = $('#loginNote');
     if (n0) n0.textContent = 'اختر حسابًا من القائمة أدناه.';

@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-13.14';
+const BUILD = '2026-12-14.3';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع'];
@@ -302,6 +302,7 @@ let FB_ONLINE = false;   // true بعد الدخول على Firebase
 let db = JSON.parse(localStorage.getItem(KEY) || 'null');
 if (!db || !db.users) { db = seed(); save(); }
 let me = null;
+let fbAuthDone = false, fbBusy = false, fbRetry = null;   // حالة استعادة الجلسة عند فتح الصفحة
 
 // ترقية قاعدة البيانات القديمة: القوائم التشغيلية وصلاحيات التاجر
 function migrate() {
@@ -552,7 +553,21 @@ function menuFor(u) {
 
 function render() {
   if (!me) {
+    const wait = !!(FBX && (!fbAuthDone || fbBusy));
     $('#login').hidden = false; $('#app').hidden = true;
+    if ($('#fbLogin')) $('#fbLogin').hidden = !!(wait || fbRetry);
+    const note = $('#loginNote');
+    if (note) note.textContent = fbRetry ? 'أنت مسجّل الدخول، لكن بيانات الشركة لم تصل. تحقق من الاتصال ثم أعد المحاولة.'
+      : wait ? 'جارٍ التحقق من الجلسة…'
+      : !FBX ? 'اختر حسابًا من القائمة أدناه.'
+      : FBX.persist === 'memory' ? 'المتصفح لا يحفظ الجلسة، ستحتاج للدخول في كل مرة. ادخل بالبريد الإلكتروني أو رقم الهاتف أو اسم المستخدم.'
+      : 'ادخل بالبريد الإلكتروني أو رقم الهاتف أو اسم المستخدم.';
+    const errBox = $('#loginErr');
+    if (errBox && fbRetry && !errBox.querySelector('#fbRetryBtn')) {
+      errBox.innerHTML = '<button class="main-btn" id="fbRetryBtn">إعادة المحاولة</button>';
+      errBox.querySelector('#fbRetryBtn').addEventListener('click', () => { const u = fbRetry; fbRetry = null; fbSession(u); });
+    }
+    if (errBox && !fbRetry && errBox.querySelector('#fbRetryBtn')) errBox.textContent = '';
     const sel = $('#loginUser');
     if (sel) {
       const cur = sel.value;
@@ -1154,6 +1169,7 @@ function ownerStats() {
     newToday: o.filter(x => createdOn(x) === today),
     delivToday: delivToday, delivMonth: delivMonth,
     cashToday: sum(delivToday, x => x.cod || 0),
+    shipToday: sum(delivToday, x => x.fee || 0),
     profitToday: sum(delivToday, profitOf),
     profitMonth: sum(delivMonth, profitOf),
     feeMonth: sum(delivMonth, x => x.fee || 0),
@@ -1180,7 +1196,8 @@ function printOwnerReport() {
   $('#printArea').innerHTML = '<div class="wb">' + wbTopHtml() + '<h2>تقرير المالك — ' + s2.today + '</h2>' +
     box('بوالص جديدة اليوم', String(s2.newToday.length)) +
     box('تسليمات اليوم', String(s2.delivToday.length)) +
-    box('المُحصَّل اليوم', money(s2.cashToday)) +
+    box('التحصيل من المناديب اليوم', money(s2.cashToday)) +
+    (canFee() ? box('إجمالي شحن اليوم', money(s2.shipToday)) : '') +
     (canFee() ? box('ربح الشركة اليوم', money(s2.profitToday)) +
       box('شحن محصّل الشهر', money(s2.feeMonth)) : '') +
     box('عمولات المندوبين الشهر', money(s2.commMonth)) +
@@ -1618,25 +1635,26 @@ function page() {
     case 'reports': {
       const from = db.rfrom || now().slice(0, 10);
       const to = db.rto || now().slice(0, 10);
-      const inRange = x => {
-        const t = dayOf((x.hist[0] || {}).ts);
-        return t >= from && t <= to;
-      };
-      const period = o.filter(inRange);
-      const done = period.filter(x => x.state === 'تم التسليم');
+      const inRangeOf = t => !!t && t >= from && t <= to;
+      // البوالص الجديدة بتاريخ الرفع، والأرقام المالية بتاريخ التسليم أو الإرجاع
+      const createdIn = x => inRangeOf(dayOf((x.hist[0] || {}).ts));
+      const deliveredIn = x => inRangeOf(dayOf(lastTs(x, 'تم التسليم')));
+      const returnedIn = x => inRangeOf(dayOf(lastTs(x, 'مرتجع')));
+      const period = o.filter(createdIn);
+      const done = o.filter(x => x.state === 'تم التسليم' && deliveredIn(x));
       const collected = done.reduce((a, x) => a + (x.cod || 0), 0);
       const fees = done.reduce((a, x) => a + (x.fee || 0), 0);
       const commTaken = done.filter(x => x.cash && x.commTaken).reduce((a, x) => a + (x.comm || 0), 0);
       const commPaid = (db.custodies || []).filter(c => c.type === 'commission' && String(c.ts || '').slice(0, 10) >= from && String(c.ts || '').slice(0, 10) <= to).reduce((a, c) => a + (c.cash || 0), 0);
       const paidOut = done.filter(x => x.paid).reduce((a, x) => a + (x.cod || 0) - (x.fee || 0), 0);
-      const rets = period.filter(x => x.state === 'مرتجع' || x.state === 'قيد المرتجع');
+      const rets = o.filter(x => (x.state === 'مرتجع' || x.state === 'قيد المرتجع') && returnedIn(x));
       h = '<div class="head"><h2>تقارير للطباعة</h2><p>كشف تاجر، كشف مندوب وقت الإقفال، وتقرير التحصيل والعهد لفترة</p></div>' +
         '<div class="filters"><label>من <input id="rfrom" type="date" value="' + from + '"></label><label>لـ <input id="rto" type="date" value="' + to + '"></label>' +
         '<button class="mini" data-rperiod="1">طباعة تقرير الفترة</button></div>' +
         '<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin:14px 0">' +
         '<div class="stat"><b>' + period.length + '</b><span>بوالص في الفترة</span></div>' +
         '<div class="stat"><b>' + done.length + '</b><span>تسليمات</span></div>' +
-        '<div class="stat"><b>' + money(collected) + '</b><span>المُحصَّل</span></div>' +
+        '<div class="stat"><b>' + money(collected) + '</b><span>التحصيل من المناديب</span></div>' +
         (canFee() ? '<div class="stat"><b>' + money(fees) + '</b><span>شحن الشركة</span></div>' : '') +
         '<div class="stat"><b>' + money(commTaken + commPaid) + '</b><span>عمولات المندوبين</span></div>' +
         (canFee() ? '<div class="stat"><b>' + money(paidOut) + '</b><span>دُفع للتجار</span></div>' : '') +
@@ -1931,29 +1949,36 @@ function page() {
     }
     case 'report': {
       const today = now().slice(0, 10);
-      const created = o.filter(x => dayOf((x.hist[0] || {}).ts) === today);
-      const delivered = o.filter(x => dayOf(lastTs(x, 'تم التسليم')) === today);
-      const paidToday = o.filter(x => x.hist.some(h => dayOf(h.ts) === today && String(h.text).indexOf('تم دفع مستحقات التاجر') === 0));
-      const cashToday = o.filter(x => x.hist.some(h => dayOf(h.ts) === today && cashInHit(h.text)));
-      const retToday = o.filter(x => dayOf(lastTs(x, 'مرتجع')) === today || (x.state === 'قيد المرتجع' && dayOf(lastTs(x, 'مرتجع')) === today));
+      const from = db.dfrom || today;
+      const to = db.dto || today;
+      const inR = t => !!t && t >= from && t <= to;
+      const single = from === to;
+      const dl = single ? 'اليوم' : 'الفترة';
+      const created = o.filter(x => inR(dayOf((x.hist[0] || {}).ts)));
+      const delivered = o.filter(x => x.state === 'تم التسليم' && inR(dayOf(lastTs(x, 'تم التسليم'))));
+      const paidToday = o.filter(x => x.hist.some(h => inR(dayOf(h.ts)) && String(h.text).indexOf('تم دفع مستحقات التاجر') === 0));
+      const cashToday = o.filter(x => x.hist.some(h => inR(dayOf(h.ts)) && cashInHit(h.text)));
+      const retToday = o.filter(x => (x.state === 'مرتجع' || x.state === 'قيد المرتجع') && inR(dayOf(lastTs(x, 'مرتجع'))));
       const sum = (list, f) => list.reduce((a, x) => a + (f ? f(x) : 0), 0);
-      h = '<div class="head"><h2>التقرير اليومي</h2><p>' + today + ' — أرقام اليوم فقط</p>' +
+      h = '<div class="head"><h2>التقرير اليومي</h2><p>' + (single ? from + ' — أرقام اليوم فقط' : 'من ' + from + ' إلى ' + to) + '</p>' +
         (me.role === 'manager' ? '<p><button class="mini" data-csv="1">تنزيل كل الشحنات CSV</button></p>' : '') + '</div>' +
+        '<div class="filters"><label>من <input id="dfrom" type="date" value="' + from + '"></label><label>لـ <input id="dto" type="date" value="' + to + '"></label></div>' +
         '<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:14px">' +
         '<div class="stat"><b>' + created.length + '</b><span>بوالص جديدة</span></div>' +
         '<div class="stat"><b>' + delivered.length + '</b><span>تسليمات</span></div>' +
-        '<div class="stat"><b>' + money(sum(delivered, x => x.cod)) + '</b><span>المُحصَّل</span></div>' +
-        (canFee() ? '<div class="stat"><b>' + money(sum(delivered, x => x.fee)) + '</b><span>شحن الشركة</span></div>' : '') +
+        '<div class="stat"><b>' + money(sum(delivered, x => x.cod)) + '</b><span>التحصيل من المناديب</span></div>' +
+        (canFee() ? '<div class="stat"><b>' + money(sum(delivered, x => x.fee)) + '</b><span>إجمالي شحن ' + dl + '</span></div>' : '') +
         (me.role === 'manager' ? '<div class="stat"><b>' + cashToday.length + '</b><span>تحصيل تم تأكيده من المندوبين</span></div>' : '') +
         (canFee() ? '<div class="stat"><b>' + money(sum(paidToday, x => (x.cod || 0) - (x.fee || 0))) + '</b><span>دُفع للتجار</span></div>' : '') +
         '<div class="stat"><b>' + retToday.length + '</b><span>مرتجعات</span></div></div>' +
-        (me.role === 'manager' ? '<div class="tablewrap"><table class="tb"><tr><th>المندوب</th><th>تسليمات اليوم</th><th>تحصيل اليوم</th><th>معه الآن</th></tr>' +
+        '<p class="hint">التحصيل من المناديب = إجمالي التحصيل من العملاء على الشحنات المسلَّمة، قبل خصم عمولة المندوب.</p>' +
+        (me.role === 'manager' ? '<div class="tablewrap"><table class="tb"><tr><th>المندوب</th><th>تسليمات ' + dl + '</th><th>تحصيل ' + dl + '</th><th>معه الآن</th></tr>' +
         db.users.filter(u => u.role === 'courier').map(u => {
           const dl = delivered.filter(x => x.courierId === u.id);
           const held = o.filter(x => x.courierId === u.id && x.state === 'تم التسليم' && !x.cash && !x.holder);
           return '<tr><td>' + u.name + '</td><td>' + dl.length + '</td><td>' + money(sum(dl, x => x.cod)) + '</td><td>' + money(sum(held, x => x.cod)) + '</td></tr>';
         }).join('') + '</table></div>' : '') +
-        '<div class="head" style="margin-top:18px"><h2>بوالص اليوم</h2></div>' +
+        '<div class="head" style="margin-top:18px"><h2>بوالص ' + (single ? 'اليوم' : 'الفترة') + '</h2></div>' +
         (created.length ? '<div class="tablewrap"><table class="tb"><tr><th>البوليصة</th><th>التاجر</th><th>العميل</th><th>تحصيل</th><th>الحالة</th></tr>' +
           created.map(x => '<tr><td class="mono">' + code(x) + '</td><td>' + userName(x.merchantId) + '</td><td>' + x.cust.name + '</td><td>' + money(x.cod) + '</td><td>' + x.state + '</td></tr>').join('') + '</table></div>'
           : '<p class="empty">لم تُسجَّل بوليصات اليوم.</p>');
@@ -2003,7 +2028,7 @@ function page() {
             '<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:14px">' +
             '<div class="stat"><b>' + s2.newToday.length + '</b><span>بوالص جديدة</span></div>' +
             '<div class="stat"><b>' + s2.delivToday.length + '</b><span>تسليمات</span></div>' +
-            '<div class="stat"><b>' + money(s2.cashToday) + '</b><span>المُحصَّل</span></div>' +
+            '<div class="stat"><b>' + money(s2.cashToday) + '</b><span>التحصيل من المناديب</span></div>' +
             (canFee() ? '<div class="stat"><b>' + money(s2.profitToday) + '</b><span>ربح الشركة</span></div>' : '') + '</div>' +
             (canFee() ? '<div class="head" style="margin-top:18px"><h2>أرباح الشركة</h2><p>سعر الشحن المحصّل ناقص عمولة المندوب — دون أموال التجار</p></div>' +
             '<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:14px">' +
@@ -2198,11 +2223,11 @@ function page() {
     case 'prices': {
       if (!canFee()) { h = '<div class="head"><h2>قوائم الأسعار</h2></div><p class="empty">لا تملك صلاحية رؤية أسعار الشحن. اطلبها من مالك الحساب.</p>'; break; }
       const lists = db.priceLists || [];
-      const sel = db.priceEdit || (lists[0] && lists[0].id) || 0;
+      const sel = (lists.some(l => l.id === db.priceEdit) ? db.priceEdit : (lists[0] && lists[0].id)) || 0;
       const cur = lists.find(l => l.id === sel);
       h = '<div class="head"><h2>قوائم الأسعار</h2><p>يُربط كل تاجر بقائمة، ويُحدَّد سعر الشحن منها حسب محافظة العميل</p></div>' +
         '<div class="filters"><input id="listName" placeholder="اسم القائمة الجديدة"><button class="mini" data-newlist="1">+ إضافة قائمة</button></div>' +
-        (lists.length ? '<div class="filters">' + lists.map(l => '<button class="fbtn ' + (l.id === sel ? 'on' : '') + '" data-picklist="' + l.id + '">' + l.name + '</button>').join('') + '</div>' +
+        (lists.length ? '<div class="filters">' + lists.map(l => '<button class="fbtn ' + (l.id === sel ? 'on' : '') + '" data-picklist="' + l.id + '">' + (l.id === sel ? '✓ ' : '') + l.name + '</button>').join('') + '</div>' +
           (cur ? '<div class="head" style="margin-top:14px"><h2>' + cur.name + '</h2><p>سعر الشحن لكل محافظة، اترك الخانة فارغة إذا كانت المحافظة غير مغطاة</p></div>' +
             '<div class="form">' + GOVS.map(g =>
               '<label>' + g + '<input name="' + g + '" type="number" min="0" value="' + ((cur.govs && cur.govs[g]) || '') + '"></label>').join('') +
@@ -3209,8 +3234,12 @@ document.addEventListener('click', e => {
   if (t = e.target.closest('[data-rperiod]')) {
     if (!can('report.view')) return;
     const from = db.rfrom || now().slice(0, 10), to = db.rto || now().slice(0, 10);
-    const period = myOrders().filter(x => { const d2 = dayOf((x.hist[0] || {}).ts); return d2 >= from && d2 <= to; });
-    const done = period.filter(x => x.state === 'تم التسليم');
+    const inRangeOf = t => !!t && t >= from && t <= to;
+    const createdIn = x => inRangeOf(dayOf((x.hist[0] || {}).ts));
+    const deliveredIn = x => inRangeOf(dayOf(lastTs(x, 'تم التسليم')));
+    const returnedIn = x => inRangeOf(dayOf(lastTs(x, 'مرتجع')));
+    const period = myOrders().filter(createdIn);
+    const done = myOrders().filter(x => x.state === 'تم التسليم' && deliveredIn(x));
     const collected = done.reduce((a, x) => a + (x.cod || 0), 0);
     const fees = done.reduce((a, x) => a + (x.fee || 0), 0);
     const commTaken = done.filter(x => x.cash && x.commTaken).reduce((a, x) => a + (x.comm || 0), 0);
@@ -3224,9 +3253,9 @@ document.addEventListener('click', e => {
       ['من', from], ['لـ', to],
       ['بوالص في الفترة', String(period.length)],
       ['تسليمات', String(done.length)],
-      ['مرتجعات', String(period.filter(x => x.state === 'مرتجع' || x.state === 'قيد المرتجع').length)]
+      ['مرتجعات', String(myOrders().filter(x => (x.state === 'مرتجع' || x.state === 'قيد المرتجع') && returnedIn(x)).length)]
     ], done.map(x => canFee() ? [code(x), x.cust.name, money(x.cod), money(x.fee), money((x.cod || 0) - (x.fee || 0))] : [code(x), x.cust.name, money(x.cod)]),
-    [['المُحصَّل', money(collected)]]
+    [['التحصيل من المناديب', money(collected)]]
       .concat(canFee() ? [['شحن الشركة', money(fees)]] : [])
       .concat([['عمولة المندوبين (مخصومة + مصروفة)', money(commTaken + commPaid)]])
       .concat(canFee() ? [['دُفع للتجار', money(paidOut)], ['صافي الشركة من المسلّم', money(companyNetOf(done))]] : [])
@@ -3767,6 +3796,8 @@ document.addEventListener('change', e => {
   if (e.target.id === 'cq') { db.cq = String(e.target.value || ''); render(); return; }
   if (e.target.id === 'aq2') { db.aq2 = String(e.target.value || ''); render(); return; }
   if (e.target.id === 'settleMerchant') { db.settlePick = Number(e.target.value) || 0; render(); return; }
+  if (e.target.id === 'dfrom') { db.dfrom = String(e.target.value || ''); render(); return; }
+  if (e.target.id === 'dto') { db.dto = String(e.target.value || ''); render(); return; }
   if (e.target.id === 'rfrom') { db.rfrom = String(e.target.value || ''); render(); return; }
   if (e.target.id === 'rto') { db.rto = String(e.target.value || ''); render(); return; }
   const form = e.target.closest('#f') || e.target.closest('#ef');
@@ -4197,19 +4228,31 @@ async function fbLoadAll() {
     }, st || {})
   };
   if (!db.branches.length) db.branches = [{ id: 1, name: 'الجيزة', main: true }];
-  const ids = [].concat(db.users.map(x => x.id), db.orders.map(x => x.id), db.pickups.map(x => x.id), db.notifs.map(x => x.id));
-  db.seq = Math.max.apply(null, [0].concat(ids.filter(x => typeof x === 'number' && isFinite(x)))) + 1;
+  // العدّاد مشترك: قوائم الأسعار والفروع تأخذ أرقامها منه أيضًا، فلا يصح أن يعود للوراء بعد إعادة التحميل
+  const ids = [].concat(db.users.map(x => x.id), db.orders.map(x => x.id), db.pickups.map(x => x.id), db.notifs.map(x => x.id),
+    db.priceLists.map(x => x.id), db.branches.map(x => x.id));
+  db.seq = Math.max.apply(null, [Number((st || {}).seq) || 0].concat(ids.filter(x => typeof x === 'number' && isFinite(x)))) + 1;
   db.wbPaper = db.settings.wbPaper || 'a4'; db.wbPer = db.settings.wbPer || 1;
   save();
   FBX.snap = fbSnapshot();
 }
 async function fbSession(u) {
   FBX.user = u;
-  let snap = null;
-  try { snap = await FBX.db.doc('users/' + u.uid).get(); } catch (e) { snap = null; }
-  if (!snap || !snap.exists) { await FBX.auth.signOut(); $('#loginErr').textContent = 'هذا الحساب غير مسجل في الشركة. تواصل مع المدير.'; return; }
+  fbBusy = true;
+  // قراءة سجل المستخدم: خطأ الشبكة يُعاد، ولا يعني أبدًا أن الحساب غير مسجل
+  let snap = null, lastErr = null;
+  for (let i = 0; i < 5; i++) {
+    try { snap = await FBX.db.doc('users/' + u.uid).get(); lastErr = null; break; }
+    catch (e) { lastErr = e; await new Promise(r => setTimeout(r, 700 * (i + 1))); }
+  }
+  if (lastErr) {
+    fbBusy = false; fbRetry = u; FB_ONLINE = false; me = null;
+    console.warn('fb user doc', (lastErr && (lastErr.code || lastErr.message)) || lastErr);
+    render(); return;
+  }
+  if (!snap || !snap.exists) { fbBusy = false; await FBX.auth.signOut(); $('#loginErr').textContent = 'هذا الحساب غير مسجل في الشركة. تواصل مع المدير.'; render(); return; }
   const d = snap.data() || {};
-  if (d.on === false) { await FBX.auth.signOut(); $('#loginErr').textContent = 'الحساب موقوف.'; return; }
+  if (d.on === false) { fbBusy = false; await FBX.auth.signOut(); $('#loginErr').textContent = 'الحساب موقوف.'; render(); return; }
   FB_ONLINE = true;
   const fbRole = d.role || 'warehouse';
   me = Object.assign({}, d, {
@@ -4218,16 +4261,27 @@ async function fbSession(u) {
     perms: Array.isArray(d.perms) ? d.perms : (FB_PERMS[fbRole] || []),
     on: true, name: d.name || u.email
   });
-  await fbLoadAll();
+  // تحميل بقية البيانات: نُعيد المحاولة عند انقطاع مؤقت بدل الرجوع لشاشة الدخول
+  let loadErr = null;
+  for (let i = 0; i < 3; i++) {
+    try { await fbLoadAll(); loadErr = null; break; }
+    catch (e) { loadErr = e; await new Promise(r => setTimeout(r, 900 * (i + 1))); }
+  }
+  if (loadErr) {
+    fbBusy = false; fbRetry = u; FB_ONLINE = false; me = null;
+    console.warn('fb load', (loadErr && (loadErr.code || loadErr.message)) || loadErr);
+    render(); return;
+  }
   me = db.users.find(x => x.uid === u.uid) || me;
   fbSetSync('متصل', false);
   if (FBX.watch) { try { FBX.watch(); } catch (e) { } }
   FBX.watch = FBX.db.doc('users/' + u.uid).onSnapshot(s => {
-    if (!s.exists || (s.data() || {}).on === false) {
-      FBX.auth.signOut();
-      $('#loginErr').textContent = 'حسابك موقوف. تواصل مع المدير.';
-    }
+    // نسخة الكاش ليست دليلًا على حذف الحساب: لا نخرج إلا بتأكيد من الخادم
+    if (s.metadata && s.metadata.fromCache) return;
+    if (!s.exists) { FBX.auth.signOut(); $('#loginErr').textContent = 'هذا الحساب غير مسجل في الشركة. تواصل مع المدير.'; return; }
+    if ((s.data() || {}).on === false) { FBX.auth.signOut(); $('#loginErr').textContent = 'الحساب موقوف.'; }
   }, () => { });
+  fbBusy = false; fbRetry = null;
   const bp = brandParts();
   document.title = bp.big + ' ' + bp.small;
   db.view = ''; clearSearch(); render();
@@ -4298,16 +4352,23 @@ function fbStart() {
   }
   $('#demoLogin').hidden = true;
   $('#loginNote').textContent = 'ادخل بالبريد الإلكتروني أو رقم الهاتف أو اسم المستخدم.';
-  FBX.auth.onAuthStateChanged(async u => {
-    if (!u) { FBX.user = null; FB_ONLINE = false; me = null; render(); return; }
-    $('#loginErr').textContent = '';
-    try { await fbSession(u); }
-    catch (err) {
-      FB_ONLINE = false; me = null;
-      $('#loginErr').textContent = 'تعذّر تحميل بيانات الشركة. تأكد من إنشاء قاعدة البيانات وحفظ الصلاحيات.';
-      console.warn('fb session', (err && (err.code || err.message)) || err);
-      render();
-    }
+  // الجلسة تبقى بعد إعادة تحميل الصفحة: نحفظها محليًا بشكل صريح قبل متابعة حالة الدخول
+  Promise.resolve().then(() => FBX.auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL)).catch(err => {
+    FBX.persist = 'memory';
+    console.warn('auth persistence', (err && (err.code || err.message)) || err);
+  }).then(() => {
+    FBX.auth.onAuthStateChanged(async u => {
+      fbAuthDone = true;
+      if (!u) { FBX.user = null; FB_ONLINE = false; me = null; fbRetry = null; render(); return; }
+      $('#loginErr').textContent = '';
+      try { await fbSession(u); }
+      catch (err) {
+        // خطأ غير متوقع بعد استعادة الجلسة: نُبقي الدخول ونعرض إعادة المحاولة بدل شاشة الدخول
+        FB_ONLINE = false; me = null; fbBusy = false; fbRetry = u;
+        console.warn('fb session', (err && (err.code || err.message)) || err);
+        render();
+      }
+    });
   });
 }
 

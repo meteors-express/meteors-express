@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.18';
+const BUILD = '2026-12-15.24';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -291,7 +291,17 @@ function numsLocal(n) { const out = []; for (let i = 0; i < n; i++) out.push(nex
 function companyId() { return String((db.settings && db.settings.companyId) || 'main'); }
 // ترقيم وحفظ الطلب في معاملة واحدة: لا يصرف رقم دون طلب ولا العكس.
 // العدّاد لكل شركة، والريتري على تعارض التزامن متعامل هنا.
-function fbCreateOrders(drafts) {
+// الدفعة الواحدة لا تتجاوز 100 طلب، حتى يقبلها Firestore وحدود القواعد معًا
+const FB_BATCH_MAX = 100;
+async function fbCreateOrders(drafts) {
+  const out = [];
+  for (let i = 0; i < drafts.length; i += FB_BATCH_MAX) {
+    const part = await fbCreateChunk(drafts.slice(i, i + FB_BATCH_MAX));
+    out.push.apply(out, part);
+  }
+  return out;
+}
+function fbCreateChunk(drafts) {
   const cref = FBX.db.doc('counters/' + companyId());
   const run = tries => FBX.db.runTransaction(tx => tx.get(cref).then(d => {
     const last = d.exists ? (Number(d.data().last) || 0) : 0;
@@ -1710,7 +1720,9 @@ function refreshBell() {
 }
 function logAct(text) {
   db.audit = db.audit || [];
-  db.audit.unshift({ id: uid(), ts: now(), by: me.name, role: ROLE[me.role], text: text });
+  const atNow = (typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.FieldValue)
+    ? firebase.firestore.FieldValue.serverTimestamp() : null;
+  db.audit.unshift({ id: uid(), at: atNow, ts: now(), by: me.name, rk: (me && me.fbRole) || 'warehouse', role: ROLE[me.role], text: text });
   if (db.audit.length > 400) db.audit.length = 400;
 }
 // الصلاحيات المعروضة لكل دور: ما يعمل فعلًا في شاشاته فقط
@@ -3863,7 +3875,7 @@ document.addEventListener('click', e => {
     if (!rows.length) { alert('لا توجد عمولات مرتبطة بهذه الحركة.'); return; }
     const sum = rows.reduce((a, e) => a + (e.amount || 0), 0);
     if (!confirm('تراجع عن صرف عمولة ' + money(sum) + ' لـ ' + userName(rec.from) + '؟ ستعود مستحقة له.')) return;
-    rows.forEach(e => { e.settled = 0; e.settledTs = ''; });
+    rows.forEach(e => { e.void = 1; });
     rec.reversed = 1; rec.revTs = now(); rec.revBy = me.name;
     db.custodies.unshift({ id: uid(), ts: now(), type: 'commission-rev', of: rec.id, from: rec.from, to: me.id, by: me.name, orders: 0, cash: sum, commission: sum, net: 0, taken: 1 });
     logAct('تراجع عن صرف عمولة ' + userName(rec.from) + ' — ' + money(sum));
@@ -5092,7 +5104,20 @@ function fbDiff() {
       if (!cur[id]) ops.push({ c: c, id: id, base: JSON.parse(old[id]), ver: FBX.ver[c + '/' + id] || 0, del: 1 });
     });
   });
-  if (snap.settings !== FBX.snap.settings) ops.push({ c: 'settings', id: 'main', base: null, ver: 0, data: fbSettings() });
+  if (snap.settings !== FBX.snap.settings) {
+    // الإعدادات يرسلها المالك والمدير. غيرهما يرسل العدّاد seq وحده فقط،
+    // حتى لا يكتب إعدادًا قديمًا فوق إعداد أحدث من جهاز آخر.
+    const leadRole = ['owner', 'manager'].indexOf(me && me.fbRole) >= 0;
+    let push = leadRole;
+    if (!push) {
+      try {
+        const a = JSON.parse(FBX.snap.settings || '{}'), b = JSON.parse(snap.settings || '{}');
+        const keys = Object.keys(Object.assign({}, a, b));
+        push = keys.length === 1 && keys[0] === 'seq';
+      } catch (e) { push = false; }
+    }
+    if (push) ops.push({ c: 'settings', id: 'main', base: null, ver: 0, data: fbSettings() });
+  }
   return ops;
 }
 function fbQueue(now) {
@@ -5134,6 +5159,14 @@ function fbPushDoc(op) {
       didMerge = true;
     }
     if (op.c !== 'settings') out = Object.assign({}, out, { v: (server ? serverV : baseV) + 1 });
+    // وقت الخادم على سجل الحركات: القواعد ترفض أي حركة بلا وقت من الخادم
+    if (op.c === 'audit' && !op.del) {
+      if (typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.FieldValue) {
+        out = Object.assign({}, out, { at: firebase.firestore.FieldValue.serverTimestamp() });
+      } else {
+        delete out.at;
+      }
+    }
     tx.set(ref, out, { merge: false });
     return { ok: true, merged: didMerge, data: out };
   })).then(r => {
@@ -5366,6 +5399,7 @@ async function fbLoadAll() {
       }
     }
     if (name === 'pays' && role === 'merchant') ref = ref.where('merchantId', '==', Number(me.id));
+    if (name === 'priceLists' && role === 'merchant') ref = ref.where('id', '==', Number(me.priceList) || 0);
     if (name === 'commLedger' && role === 'courier') ref = ref.where('courierId', '==', Number(me.id));
     if (name === 'edits' && role === 'merchant') ref = ref.where('merchantId', '==', Number(me.id));
     if (name === 'notifs' && (role === 'merchant' || role === 'courier')) ref = ref.where('uids', 'array-contains', Number(me.id));
@@ -5512,7 +5546,7 @@ async function fbCreateUser(d) {
   if (d.username) keys.push(String(d.username).trim().toLowerCase());
   for (const k of keys) {
     if (!k) continue;
-    await FBX.db.collection('identifiers').doc(k).set({ email: d.email, uid: newUid, id: d.id }, { merge: false });
+    await FBX.db.collection('identifiers').doc(k).set({ email: d.email }, { merge: false });
   }
   return newUid;
 }

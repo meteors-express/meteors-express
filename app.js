@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.28';
+const BUILD = '2026-12-15.39';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -10,7 +10,7 @@ const G_MONEY = 'المالية';
 const G_REP = 'التقارير';
 const G_ADM = 'الإدارة';
 const PERMS = [
-  ['orders.view', 'يشوف الشحنات', G_SHIP],
+  ['orders.view', 'يرى الشحنات', G_SHIP],
   ['orders.create', 'يعمل بوليصة', G_SHIP],
   ['orders.edit', 'يعدّل بيانات الشحنة', G_SHIP],
   ['edits.approve', 'يوافق على تعديلات التجار', G_SHIP],
@@ -222,9 +222,13 @@ function viewOrders(view) {
   return COMPANY_VIEWS.indexOf(view) >= 0 ? db.orders : myOrders();
 }
 function scopedList(list) { return branchScoped() ? (list || []).filter(inBranch) : (list || []); }
+// الشحنة ما زالت مع المندوب: لم تُقفل في عهدة أحد، ولم يُستلم تحصيلها
+function openFor(cid, x) {
+  return Number(x.courierId) === Number(cid) && !x.holder &&
+    (x.state === 'قيد التوصيل' || x.state === 'قيد المرتجع' || (x.state === 'تم التسليم' && !x.cash));
+}
 function courierOpen(cid) {
-  return scopedList(db.orders.filter(x => x.courierId === cid && !x.holder &&
-    (x.state === 'قيد التوصيل' || x.state === 'قيد المرتجع' || (x.state === 'تم التسليم' && !x.cash && !x.holder))));
+  return scopedList(db.orders.filter(x => openFor(cid, x)));
 }
 // المبلغ الذي حصّله المندوب فعلًا: قد يقل عن المطلوب عند التسليم الجزئي
 function collOf(x) { return (x && x.state === 'تم التسليم') ? (x.collected == null ? (x.cod || 0) : (Number(x.collected) || 0)) : 0; }
@@ -472,6 +476,33 @@ function courierPhoneOf(o) {
   if (u && u.phone) return u.phone;
   return o.courierPhone || '';
 }
+// بيانات التاجر كما تظهر للمندوب: من السجل إن كان محمّلًا، وإلا من دليل الأسماء
+function merInfo(id, o) {
+  const u = db.users.find(x => x.id === Number(id)) || {};
+  const d = (db.dir || {})[String(id)] || {};
+  const pick = (a, b) => String(a || b || '').trim();
+  // بيانات التاجر المكتوبة على الشحنة نفسها هي المصدر الأول: المندوب لا يقرأ ملفات التجار
+  const onOrder = o ? { name: String(o.merchantName || '').trim(), phone: String(o.merchantPhone || '').trim() } : { name: '', phone: '' };
+  return { name: onOrder.name || pick(u.name, d.name) || '—', phone: onOrder.phone || pick(u.phone, d.phone),
+    gov: pick(u.gov, d.gov), addr: pick(u.addr, d.addr) };
+}
+// اسم التاجر كما يظهر على أي شاشة: من الشحنة، ثم من الدليل (للمكتب)
+function merLabel(o) {
+  const n = String((o && o.merchantName) || '').trim();
+  return n || userName(o && o.merchantId);
+}
+// المندوب يرى اسم التاجر وهاتفه فقط، من شحناته المحمّلة
+function dirFromOrders() {
+  db.dir = db.dir || {};
+  (db.orders || []).forEach(o => {
+    if (!o || !o.merchantId) return;
+    const n = String(o.merchantName || '').trim(), ph = String(o.merchantPhone || '').trim();
+    if (!n && !ph) return;
+    const k = String(o.merchantId), cur = db.dir[k] || {};
+    if (!cur.name && n) db.dir[k] = Object.assign({}, cur, { name: n, phone: cur.phone || ph });
+    else if (!cur.phone && ph) db.dir[k] = Object.assign({}, cur, { phone: ph });
+  });
+}
 function tradeNameOf(id) {
   const u = db.users.find(x => x.id === Number(id)) || {};
   const n = String(u.name || '').trim();
@@ -604,17 +635,125 @@ function exposureOf(mid) {
 function payMethod() {
   return methodOf(document.querySelector('#payMethod'));
 }
+// أعلى رقم إيصال معروف على الشاشة (أرضية الترقيم)
+function topPayNo() {
+  const ns = (db.pays || []).map(p => Number(String(p.no || '').replace(/[^0-9]/g, '')) || 0);
+  return ns.length ? Math.max.apply(null, ns) : 0;
+}
+function topCustodyNo() {
+  const ns = (db.custodies || []).map(c => Number(c.no) || 0);
+  return ns.length ? Math.max.apply(null, ns) : 0;
+}
 function nextPayNo() {
   const ns = (db.pays || []).map(p => Number(String(p.no || '').replace(/[^0-9]/g, '')) || 0);
   return 'P-' + String(Math.max(1000, ns.length ? Math.max.apply(null, ns) : 0) + 1);
 }
-function payRecord(merchantId, kind, orderIds, total, method) {
+// صف الإيصال الذي يُكتب داخل المعاملة، ومعرّفه = رقمه
+function payMaker(merchantId, kind, orderIds, total, method) {
+  return function (no) {
+    const id = 'P-' + no;
+    return { id: id, no: id, ts: now(), by: me.name, byId: me.id, merchantId: merchantId, kind: kind,
+      orders: orderIds.slice(), count: orderIds.length, total: total, method: method || PAY_METHODS[0], reversed: 0 };
+  };
+}
+function payRecord(merchantId, kind, orderIds, total, method, no) {
   db.pays = db.pays || [];
-  const rec = { id: uid(), no: nextPayNo(), ts: now(), by: me.name, byId: me.id, merchantId: merchantId, kind: kind,
+  const pno = no || nextPayNo();
+  const rec = { id: pno, no: pno, ts: now(), by: me.name, byId: me.id, merchantId: merchantId, kind: kind,
     orders: orderIds.slice(), count: orderIds.length, total: total, method: method || PAY_METHODS[0], reversed: 0 };
   db.pays.unshift(rec);
   return rec;
 }
+// حجز ذرّي لمجموعة شحنات: لا ينجح إلا مرة واحدة مهما تزامن الأجهزة.
+// guard(cur) ترجع نصًا للرفض أو null للقبول، وpatch(cur) ترجع الحقول الجديدة.
+function claimOrders(ids, guard, patch, mint, floor, payMake, custMake) {
+  // بلا شبكة: نطبّق التغيير محليًا ويُرسل مع أول اتصال كباقي التعديلات
+  const applyLocal = function () {
+    ids.forEach(id => {
+      const i = (db.orders || []).findIndex(x => String(x.id) === String(id));
+      if (i < 0) return;
+      const cur = db.orders[i];
+      db.orders[i] = Object.assign({}, cur, patch(cur), { v: (Number(cur.v) || 0) + 1 });
+    });
+    save();
+  };
+  if (!ids.length) return Promise.resolve({ ok: true, local: true });
+  if (!FB_ONLINE || !FBX) { applyLocal(); return Promise.resolve({ ok: true, local: true }); }
+  const refs = ids.map(id => FBX.db.collection('orders').doc(String(id)));
+  // الرقم التسلسلي (إيصال/عهدة) يُصرف من العدّاد المشترك داخل نفس المعاملة، فلا يتكرر بين جهازين
+  const cref = FBX.db.doc('counters/' + companyId());
+  return FBX.db.runTransaction(tx => Promise.all([cref].concat(refs).map(r => tx.get(r))).then(all => {
+    const csnap = all[0], snaps = all.slice(1);
+    for (let i = 0; i < snaps.length; i++) {
+      const cur = snaps[i].exists ? (snaps[i].data() || {}) : null;
+      const why = !cur ? 'deleted' : guard(cur);
+      if (why) return { ok: false, why: why };
+    }
+    let no = 0;
+    if (mint) {
+      const cd = csnap.exists ? (csnap.data() || {}) : {};
+      // الأرضية: أعلى رقم ظاهر على الشاشة، فلا يُصرف رقم موجود حتى لو ضاع مستند العدّاد
+      no = Math.max(1000, Number(cd[mint]) || 0, Number(floor) || 0) + 1;
+    }
+    // كل القراءات قبل أي كتابة: شرط معاملات Firestore
+    const payRow = (payMake && no) ? Object.assign({}, payMake(no), { v: 1 }) : null;
+    const custRow = (custMake && no) ? Object.assign({}, custMake(no), { v: 1 }) : null;
+    const pref = payRow ? FBX.db.collection('pays').doc(String(payRow.id)) : null;
+    const cref2 = custRow ? FBX.db.collection('custodies').doc(String(custRow.id)) : null;
+    const extraReads = [];
+    if (pref) extraReads.push(tx.get(pref));
+    if (cref2) extraReads.push(tx.get(cref2));
+    return Promise.all(extraReads).then(ex => {
+      let at = 0;
+      // الإيصال معرّفه رقمه، والعهدة كذلك: وجودهما مسبقًا يعني أن الرقم مستخدم
+      if (pref) { const sp = ex[at++]; if (sp && sp.exists) return { ok: false, why: 'paid' }; }
+      if (cref2) { const sc = ex[at++]; if (sc && sc.exists) return { ok: false, why: 'custody' }; }
+      if (mint) {
+        const cd = csnap.exists ? (csnap.data() || {}) : {};
+        const bump = {}; bump[mint] = no;
+        if (!csnap.exists) bump.last = Number(cd.last) || 0;
+        tx.set(cref, bump, { merge: true });
+      }
+      const out = [];
+      snaps.forEach((sn, i) => {
+        const cur = sn.data() || {};
+        const next = Object.assign({}, cur, patch(cur), { v: (Number(cur.v) || 0) + 1 });
+        tx.set(refs[i], next, { merge: false });
+        out.push({ id: String(ids[i]), data: next });
+      });
+      if (payRow) tx.set(pref, payRow, { merge: false });
+      if (custRow) tx.set(cref2, custRow, { merge: false });
+      const res = { ok: true, rows: out, no: no };
+      if (payRow) res.pay = payRow;
+      if (custRow) res.cust = custRow;
+      return res;
+    });
+  }), { maxAttempts: 8 }).then(r => {
+    if (r && r.ok && r.rows) {
+      r.rows.forEach(row => {
+        const i = (db.orders || []).findIndex(x => String(x.id) === row.id);
+        if (i >= 0) db.orders[i] = Object.assign({}, db.orders[i], row.data);
+        applyOutbox({ c: 'orders', id: row.id }, row.data);
+      });
+    }
+    if (r && r.ok && r.cust) {
+      db.custodies = db.custodies || [];
+      if (!db.custodies.some(x => String(x.id) === String(r.cust.id))) db.custodies.unshift(r.cust);
+      if (FBX.snap && FBX.snap.custodies) { FBX.snap.custodies[String(r.cust.id)] = JSON.stringify(r.cust); FBX.ver['custodies/' + r.cust.id] = 1; }
+      save();
+    }
+    if (r && r.ok && r.pay) {
+      // الإيصال كُتب على السيرفر داخل المعاملة: نضيفه محليًا ونحدّث البصمة حتى لا يُرسل مرتين
+      db.pays = db.pays || [];
+      if (!db.pays.some(x => String(x.id) === String(r.pay.id))) db.pays.unshift(r.pay);
+      if (FBX.snap && FBX.snap.pays) { FBX.snap.pays[String(r.pay.id)] = JSON.stringify(r.pay); FBX.ver['pays/' + r.pay.id] = Number(r.pay.v) || 1; }
+      save();
+    }
+    return r;
+  }).catch(e => ({ ok: false, why: (e && (e.code || e.message)) || 'error' }));
+}
+// حجز ذرّي لمجموعة شحنات: لا ينجح إلا مرة واحدة مهما تزامن الأجهزة.
+// guard(cur) ترجع سبب الرفض أو null، وpatch(cur) ترجع الحقول الجديدة.
 function payNet(x) {
   if (!x) return 0;
   if (x.state === 'فقدت') return Number((x.lost || {}).amount) || 0;
@@ -1160,7 +1299,7 @@ function impParse(text) {
     if (!(cod > 0)) errs.push('المبلغ المطلوب يجب أن يكون رقمًا أكبر من صفر');
     const listFee = mu ? feeFor(mu.id, gov) : 0;
     const hasList = !!(mu && Number(mu.priceList) > 0);
-    if (hasList && !(listFee > 0)) errs.push('المحافظة «' + gov + '» مش في قائمة أسعار التاجر');
+    if (hasList && !(listFee > 0)) errs.push('المحافظة «' + gov + '» ليست في قائمة أسعار التاجر');
     else if (!(fee > 0) && listFee > 0) fee = listFee;
     if (!(fee > 0)) errs.push('لا يوجد سعر شحن لهذه المحافظة: اكتب سعر الشحن أو اضبط قائمة أسعار التاجر');
     items.push({ line: i + 2, merchantId: mu ? mu.id : 0, merchant: merchantName, name: name, phone: normPhone(phone), phone2: normPhone(phone2), gov: gov, area: area, addr: addr, desc: desc, cod: cod, fee: fee, errs: errs });
@@ -1281,7 +1420,7 @@ function wbF(label, val, extra) {
   return '<div class="wbx-f' + cls + (extra ? ' ' + extra : '') + '"><span>' + label + '</span><b>' + (val ? val : '&nbsp;') + '</b></div>';
 }
 function wbX(o) {
-  const m = db.users.find(u => u.id === o.merchantId) || {};
+  const m = merInfo(o.merchantId, o);
   const custNo = (o.cust.code ? o.cust.code + ' · ' : '') + (o.cust.phone || '') +
     (o.cust.phone2 ? '<br>' + o.cust.phone2 : '');
   return '<div class="wbx">' +
@@ -1297,7 +1436,7 @@ function wbX(o) {
         wbF('عنوان العميل', addrFull(o.cust)) +
       '</div>' +
       '<div class="wbx-col">' +
-        wbF('اسم الراسل', tradeNameOf(o.merchantId)) +
+        wbF('اسم الراسل', merLabel(o)) +
         wbF('رقم الراسل', '<span class="wbmono">' + (m.phone || '') + '</span>') +
         wbF('وصف المنتج', o.desc || '') +
       '</div>' +
@@ -1907,7 +2046,7 @@ function deliverForm(x) {
     '<button class="mini" type="button" data-delcancel="1">إلغاء</button></form>';
 }
 function detail(o) {
-  const m = db.users.find(u => u.id === o.merchantId) || {};let h = '<div class="head"><h2>شحنة ' + code(o) + '</h2><p><button class="mini" data-go="' + (me.role === 'merchant' ? 'mdash' : me.role === 'courier' ? 'cdash' : me.role === 'cs' ? 'csdash' : 'ship') + '">رجوع</button> <button class="mini" data-print="' + o.id + '">طباعة البوليصة</button></p></div>';
+  const m = merInfo(o.merchantId, o);let h = '<div class="head"><h2>شحنة ' + code(o) + '</h2><p><button class="mini" data-go="' + (me.role === 'merchant' ? 'mdash' : me.role === 'courier' ? 'cdash' : me.role === 'cs' ? 'csdash' : 'ship') + '">رجوع</button> <button class="mini" data-print="' + o.id + '">طباعة البوليصة</button></p></div>';
   if (db.edit === o.id && canEditOrder(o)) return h + editForm(o) + histBox(o);
   if (o.state === 'فقدت' && o.lost) {
     h += '<div class="alert warn">شحنة مفقودة: ' + esc(o.lost.reason) + ' — سُجّلت بواسطة ' + esc(o.lost.by) + ' في ' + esc(String(o.lost.ts || '').slice(0, 16)) +
@@ -1967,8 +2106,12 @@ function detail(o) {
     (o.cust.area ? kv('منطقة العميل', o.cust.area) : '') +
     kv('عنوان العميل', (o.cust.addr || '') + ' <a class="maplink" target="_blank" rel="noopener" href="https://maps.google.com/?q=' +
       encodeURIComponent(addrFull(o.cust)) + '">الخريطة</a>') +
-    (isMer ? '' : kv('التاجر', m.name || '—') + kv('هاتف التاجر', m.phone || '—') +
-      kv('محافظة التاجر', m.gov || '—') + kv('عنوان التاجر', m.addr || '—')) +
+    ((db.drafts || {})[String(o.id)] ? '<div class="filters"><span class="chip s-2">تعديلك الأخير لم يُحفظ — النسخة المحفوظة معروضة</span>' +
+      '<button class="mini" data-restoredraft="' + o.id + '">استعادة ما كتبته</button></div>' : '') +
+    (isMer ? '' : me.role === 'courier'
+      ? kv('التاجر', m.name || '—') + kv('هاتف التاجر', m.phone || '—')
+      : kv('التاجر', m.name || '—') + kv('هاتف التاجر', m.phone || '—') +
+        kv('محافظة التاجر', m.gov || '—') + kv('عنوان التاجر', m.addr || '—')) +
     (o.desc ? kv('وصف المنتج', esc(o.desc)) : '') +
     (o.reason ? kv('سبب المرتجع', o.reason) : '') +
     (nAtt ? kv('محاولات التسليم', nAtt + ' من ' + mx) : '') +
@@ -2862,6 +3005,21 @@ function page() {
         '<button class="mini" data-pickrestore="1">استعادة نسخة</button>' +
         '<input id="restoreFile" type="file" accept=".json,application/json" hidden></div>' +
         '<p class="hint">الاستعادة تستبدل كل البيانات الحالية، فنزّل نسخة من الوضع الحالي قبل أي استعادة.</p>' : '') +
+        (me.fbRole === 'owner'
+          ? '<div class="head" style="margin-top:20px"><h2>تصفير بيانات التشغيل</h2>' +
+            '<p>يحذف كل الشحنات والعهود والمدفوعات وسجل الحركات والإشعارات نهائيًا، ويترك المستخدمين والإعدادات والأسعار والدليل كما هي. لا يمكن التراجع عن الحذف.</p></div>' +
+            '<div class="card"><p>يُحذف: الشحنات، العهود وإقفال الأيام، إيصالات دفع التجار، سجل الحركات، الإشعارات.</p>' +
+            '<p>يبقى كما هو: المستخدمون، إعدادات الشركة، قوائم الأسعار، الفروع، دليل الأسماء، معرّفات الدخول.</p>' +
+            '<p class="hint">نزّل نسخة احتياطية قبل التصفير إن كنت تحتاج سجلًا لما دُفع للتجار والمناديب.</p>' +
+            '<div class="filters"><button class="mini" data-resetcount="1">احسب ما سيُحذف</button></div>' +
+            (db.resetCount ? '<div class="tablewrap"><table class="tb"><tr><th>البيانات</th><th>عدد المستندات</th></tr>' +
+              db.resetCount.map(r => '<tr><td>' + r.label + '</td><td class="mono">' + r.n + '</td></tr>').join('') + '</table></div>' : '') +
+            '<label style="display:block;margin-top:12px">اكتب كلمة «تصفير» لتأكيد الحذف<input id="resetWord" autocomplete="off" placeholder="تصفير"></label>' +
+            '<div class="filters"><button class="main-btn" style="width:auto;padding:9px 18px;background:#7a1d1d" data-resetrun="1">تصفير بيانات التشغيل</button></div>' +
+            (db.resetDone ? '<p class="hint"><b>' + db.resetDone + '</b></p>' : '') +
+            (db.resetFail ? '<p class="hint" style="color:#c33"><b>التصفير توقف: ' + db.resetFail + '</b></p>' : '') +
+            '</div>'
+          : '') +
         '<div class="head"><h2>إعدادات الشركة</h2><p>الإعدادات التي تتحكم في عمل النظام بالكامل</p></div>' +
         '<form class="form" id="sf">' +
         '<label>اسم الشركة<input name="company" value="' + (st.company || '') + '" required></label>' +
@@ -3265,6 +3423,7 @@ document.addEventListener('click', e => {
     }
     render(); return;
   }
+  if (t = e.target.closest('[data-restoredraft]')) { restoreDraft(Number(t.dataset.restoredraft)); return; }
   if (t = e.target.closest('[data-open]')) { openOrder(Number(t.dataset.open)); return; }
   if (t = e.target.closest('[data-smer]')) {
     db.salesMer = Number(t.dataset.smer); db.view = 'smer'; render(); return;
@@ -3475,11 +3634,11 @@ document.addEventListener('click', e => {
     if ((db.commLedger || []).some(x => x.courierId === u.id)) links.push('عمولات');
     if ((db.pickups || []).some(x => x.merchantId === u.id || x.courierId === u.id)) links.push('طلبات استلام');
     if (links.length) {
-      alert('مش هينفع نحذف «' + u.name + '» لأن عليه: ' + links.join('، ') + '.\n\nحذفه هيقطع السجلات عن صاحبها. استخدم «إيقاف» بدل الحذف، فيتوقف عن الدخول وتبقى سجلاته كما هي.');
+      alert('لا يمكن حذف «' + u.name + '» لأن عليه: ' + links.join('، ') + '.\n\nحذفه يقطع السجلات عن صاحبها. استخدم «إيقاف» بدل الحذف، فيتوقف عن الدخول وتبقى سجلاته كما هي.');
       return;
     }
     const label = FB_ROLE_LABEL[u.fbRole] || ROLE[u.role] || '';
-    if (!confirm('تحذف حساب «' + u.name + '» (' + label + ') نهائيًا؟\n\nهيتشال من قائمة المستخدمين ومن دليل الأسماء، ومعرّف الدخول بتاعه (الهاتف/اسم المستخدم) هيتشال كمان فلا يقدر يدخل بالرقم.\n\nحساب Firebase نفسه لا يمكن حذفه من المتصفح؛ لو حاول يدخل بحساب قديم هيتوقف عند التحقق من الجلسة برسالة «هذا الحساب غير مسجل في الشركة».\n\nمفيش شحنات ولا مبالغ ولا عهود مرتبطة بيه.')) return;
+    if (!confirm('تحذف حساب «' + u.name + '» (' + label + ') نهائيًا؟\n\nيُزال من قائمة المستخدمين ومن دليل الأسماء، ويُزال معه معرّف الدخول (الهاتف/اسم المستخدم) فلا يستطيع الدخول بالرقم.\n\nحساب Firebase نفسه لا يمكن حذفه من المتصفح؛ وإن حاول الدخول بحساب قديم توقف عند التحقق من الجلسة برسالة «هذا الحساب غير مسجل في الشركة».\n\nلا توجد شحنات ولا مبالغ ولا عهود مرتبطة به.')) return;
     const uKeys = [];
     if (u.phone) uKeys.push(normIdent(u.phone));
     if (u.username) uKeys.push(normIdent(u.username));
@@ -3699,21 +3858,37 @@ document.addEventListener('click', e => {
     if (inReturn) msg += '\nتنبيه: مرتجعة في الطريق إلى المخزن ' + cnt(inReturn, 'شحنة واحدة', 'شحنتان', 'شحنات') + '، وتُسجَّل في مخزن المرتجعات عند استلام العهدة.';
     if (!confirm(msg)) return;
     const prev = list.map(x => ({ id: x.id, holder: x.holder || 0, comm: x.comm || 0, commTaken: x.commTaken || 0 }));
-    list.forEach(x => {
-      x.holder = me.id; x.custodyTs = now();
-      if (x.state === 'تم التسليم') { x.comm = commFor(cu, x.cod); x.commTaken = taken ? 1 : 0; }
-      x.hist.push({ ts: now(), by: me.name, text: 'عهدة حُوّلت إلى ' + me.name + (x.comm ? ' · عمولة ' + money(x.comm) : '') });
-    });
+    claimOrders(list.map(x => x.id),
+      cur => (openFor(cid, cur) ? null : 'custody'),
+      cur => {
+        const p = { holder: me.id, custodyTs: now() };
+        if (cur.state === 'تم التسليم') { p.comm = commFor(cu, cur.cod); p.commTaken = taken ? 1 : 0; }
+        p.hist = (cur.hist || []).concat([{ ts: now(), by: me.name, text: 'عهدة حُوّلت إلى ' + me.name + (p.comm ? ' · عمولة ' + money(p.comm) : '') }]);
+        return p;
+      }, 'custody', topCustodyNo(), null,
+      no => ({ id: no, no: no, ts: now(), type: 'close', from: cid, to: me.id, by: me.name, orders: list.length,
+        cash: cash, commission: comm, net: taken ? net : cash, taken: taken ? 1 : 0, method: method,
+        orderIds: list.map(x => x.id), prev: prev })
+    ).then(r => {
+      if (!r || !r.ok) {
+        alert(r && r.why === 'custody' ? 'عهدة هذه الشحنات أُقفلت من جهاز آخر. عُرضت لك حالتها الحالية كما هي على السيرفر.'
+          : 'تعذّر إقفال العهدة الآن (' + ((r && r.why) || 'خطأ') + '). أعد المحاولة.');
+        softRefresh();
+        return;
+      }
     db.custodies = db.custodies || [];
-    const recId = uid();
-    db.custodies.unshift({ id: recId, ts: now(), type: 'close', from: cid, to: me.id, by: me.name, orders: list.length, cash: cash, commission: comm, net: taken ? net : cash, taken: taken ? 1 : 0, method: method, orderIds: list.map(x => x.id), prev: prev });
+    // بلا شبكة يُبنى السجل محليًا؛ ومع الشبكة كُتب داخل المعاملة أصلاً
+    const recId = r.cust ? r.cust.id : uid();
+    if (!r.cust) db.custodies.unshift({ id: recId, no: 0, ts: now(), type: 'close', from: cid, to: me.id, by: me.name, orders: list.length, cash: cash, commission: comm, net: taken ? net : cash, taken: taken ? 1 : 0, method: method, orderIds: list.map(x => x.id), prev: prev });
     if (!taken && comm > 0) {
       db.commLedger = db.commLedger || [];
       db.commLedger.unshift({ id: uid(), ts: now(), courierId: cid, amount: comm, custodyId: recId, settled: 0 });
     }
     logAct('قفل عهدة ' + userName(cid) + ' وحوّلها لـ ' + me.name + ' — تحصيل ' + money(cash) + '، عمولة ' + money(comm) + (taken ? ' خُصمت' : ' مستحقة للمندوب'));
     notify(['manager'], 'عهدة حُوّلت من ' + userName(cid) + ' لـ ' + me.name + ' — ' + cnt(list.length, 'شحنة واحدة', 'شحنتان', 'شحنات') + ' · تحصيل ' + money(cash) + '، عمولة ' + money(comm) + (taken ? ' خُصمت' : ' ستبقى مستحقة'));
-    render(); return;
+    render();
+    });
+    return;
   }
   if (t = e.target.closest('[data-settlecomm]')) {
     if (!can('comm.pay')) return;
@@ -3882,12 +4057,23 @@ document.addEventListener('click', e => {
     const x = db.orders.find(v => v.id == t.dataset.pay);
     if (!x || x.paid || x.state !== 'تم التسليم') return;
     if ((db.settings && db.settings.requireRemit) && !x.cash) return;
-    x.paid = 1;
-    x.hist.push({ ts: now(), by: me.name, text: 'تم دفع مستحقات التاجر ' + money(payNet(x)) });
     const pm = payMethod();
-    payRecord(x.merchantId, 'single', [x.id], payNet(x), pm);
-    logAct('دفع مستحقات التاجر عن ' + code(x) + ' بمبلغ ' + money(payNet(x)) + ' (' + pm + ')');
-    render(); return;
+    const amount = payNet(x);
+    claimOrders([x.id], cur => (cur.paid ? 'paid' : (dueOrder(cur) ? null : 'state')),
+      cur => ({ paid: 1, hist: (cur.hist || []).concat([{ ts: now(), by: me.name, text: 'تم دفع مستحقات التاجر ' + money(amount) }]) }), 'pay', topPayNo(),
+      payMaker(x.merchantId, 'single', [x.id], amount, pm)
+    ).then(r => {
+      if (!r || !r.ok) {
+        alert(r && r.why === 'paid' ? 'هذه الشحنة دُفعت بالفعل من جهاز آخر. عُرضت لك حالتها الحالية كما هي على السيرفر.'
+          : 'تعذّر تنفيذ الدفع الآن (' + ((r && r.why) || 'خطأ') + '). أعد المحاولة.');
+        softRefresh();
+        return;
+      }
+      if (!r.pay) payRecord(x.merchantId, 'single', [x.id], amount, pm, r.no ? 'P-' + r.no : '');
+      logAct('دفع مستحقات التاجر عن ' + code(x) + ' بمبلغ ' + money(amount) + ' (' + pm + ')');
+      render();
+    });
+    return;
   }
 
   if (t = e.target.closest('[data-revpay]')) {
@@ -3904,7 +4090,8 @@ document.addEventListener('click', e => {
       x.hist.push({ ts: now(), by: me.name, text: 'تراجع عن دفع مستحقات التاجر ' + money(payNet(x)) });
     });
     rec.reversed = 1; rec.revTs = now(); rec.revBy = me.name;
-    db.pays.unshift({ id: uid(), no: nextPayNo(), ts: now(), by: me.name, byId: me.id, merchantId: rec.merchantId, kind: 'rev', of: rec.id,
+    const revNo = nextPayNo();
+    db.pays.unshift({ id: revNo, no: revNo, ts: now(), by: me.name, byId: me.id, merchantId: rec.merchantId, kind: 'rev', of: rec.id,
       orders: orders.map(x => x.id), count: orders.length, total: total, method: rec.method || PAY_METHODS[0], reversed: 0 });
     logAct('تراجع عن دفع مستحقات ' + userName(rec.merchantId) + ' — ' + money(total) + ' عن ' + cntOb(orders.length, 'شحنة واحدة', 'شحنتين', 'شحنات', 'شحنة'));
     notify(['manager'], 'تراجع عن دفع مستحقات ' + userName(rec.merchantId) + ': ' + money(total));
@@ -4021,6 +4208,17 @@ document.addEventListener('click', e => {
     if (el) el.click();
     return;
   }
+  if (t = e.target.closest('[data-resetcount]')) {
+    if (me.fbRole !== 'owner') return;
+    resetCounts().then(rows => { db.resetCount = rows; render(); });
+    return;
+  }
+  if (t = e.target.closest('[data-resetrun]')) {
+    if (me.fbRole !== 'owner') return;
+    const w = document.querySelector('#resetWord');
+    resetRun(w ? w.value : '');
+    return;
+  }
   if (t = e.target.closest('[data-backup]')) {
     if (me.role !== 'manager') return;
     doBackup(); return;
@@ -4064,16 +4262,25 @@ document.addEventListener('click', e => {
     const total = list.reduce((a, x) => a + payNet(x), 0);
     const pmB = payMethod();
     if (!confirm('تدفع لـ ' + mu.name + ' ' + money(total) + ' عن ' + cntOb(list.length, 'طلب واحد', 'طلبين', 'طلبات', 'طلبًا') + '؟\n\nطريقة الدفع: ' + pmB)) return;
-    list.forEach(x => {
-      x.paid = 1;
-      x.hist.push({ ts: now(), by: me.name, text: 'تم دفع مستحقات التاجر ' + money(payNet(x)) + ' (تسوية)' });
+    const ids = list.map(x => x.id);
+    claimOrders(ids, cur => (cur.paid ? 'paid' : (dueOrder(cur) ? null : 'state')),
+      cur => ({ paid: 1, hist: (cur.hist || []).concat([{ ts: now(), by: me.name, text: 'تم دفع مستحقات التاجر ' + money(payNet(cur)) + ' (تسوية)' }]) }), 'pay', topPayNo(),
+      payMaker(mid, 'batch', ids, total, pmB)
+    ).then(r => {
+      if (!r || !r.ok) {
+        alert(r && r.why === 'paid' ? 'بعض هذه الشحنات دُفعت بالفعل من جهاز آخر. عُرضت لك حالتها الحالية كما هي على السيرفر.'
+          : 'تعذّر تنفيذ التسوية الآن (' + ((r && r.why) || 'خطأ') + '). أعد المحاولة.');
+        softRefresh();
+        return;
+      }
+      const payRec = r.pay || payRecord(mid, 'batch', ids, total, pmB, r.no ? 'P-' + r.no : '');
+      db.lastSettle = { merchantId: mid, ts: now(), by: me.name, count: list.length, total: total, ids: ids, payId: payRec.id };
+      logAct('سوّى حساب ' + mu.name + ': ' + money(total) + ' عن ' + cntOb(list.length, 'شحنة واحدة', 'شحنتين', 'شحنات', 'شحنة') + ' (' + pmB + ')');
+      notify(['merchant'], 'دُفع لك ' + money(total) + ' عن ' + cntOb(list.length, 'طلب واحد', 'طلبين', 'طلبات', 'طلبًا'), [mid]);
+      notify(['manager'], 'تسوية تاجر: ' + mu.name + ' — ' + money(total));
+      render();
     });
-    const payRec = payRecord(mid, 'batch', list.map(x => x.id), total, pmB);
-    db.lastSettle = { merchantId: mid, ts: now(), by: me.name, count: list.length, total: total, ids: list.map(x => x.id), payId: payRec.id };
-    logAct('سوّى حساب ' + mu.name + ': ' + money(total) + ' عن ' + cntOb(list.length, 'شحنة واحدة', 'شحنتين', 'شحنات', 'شحنة') + ' (' + pmB + ')');
-    notify(['merchant'], 'دُفع لك ' + money(total) + ' عن ' + cntOb(list.length, 'طلب واحد', 'طلبين', 'طلبات', 'طلبًا'), [mid]);
-    notify(['manager'], 'تسوية تاجر: ' + mu.name + ' — ' + money(total));
-    render(); return;
+    return;
   }
   if (t = e.target.closest('[data-printcustody]')) {
     const hid = Number(t.dataset.printcustody);
@@ -4119,7 +4326,7 @@ document.addEventListener('click', e => {
       hist: [{ ts: now(), by: me.name, text: 'رفع بوليصة من ملف استيراد' }]
     }));
     const fin = nums => {
-      drafts.forEach((d2, i) => db.orders.push(Object.assign({}, d2, { num: nums[i] })));
+      drafts.forEach((d2, i) => db.orders.push(withMerchant(Object.assign({}, d2, { num: nums[i] }))));
       const n = drafts.length;
       db.imp = { items: [], bad: 0, done: n, error: '' };
       logAct('استورد ' + n + ' بوليصة من ملف CSV');
@@ -4275,7 +4482,7 @@ document.addEventListener('submit', e => {
       hist: [{ ts: now(), by: me.name, text: 'تم رفع البوليصة' }]
     };
     const done = nums => {
-      db.orders.push(Object.assign({}, draft, { num: nums[0] }));
+      db.orders.push(withMerchant(Object.assign({}, draft, { num: nums[0] })));
       logAct('رفع بوليصة ' + code(db.orders[db.orders.length - 1]) + ' لـ ' + userName(merchantId) + (canFee() ? ' بمبلغ ' + money(feeOut) : ''));
       notify(['manager', 'staff'], 'بوليصة جديدة من ' + (me.role === 'merchant' ? me.name : userName(merchantId)) +
         (canFee() && listFee && feeOut !== listFee ? ' — سعر شحن مخصص ' + money(feeOut) + ' بدل ' + money(listFee) : ''));
@@ -4862,7 +5069,7 @@ document.addEventListener('change', e => {
   const note = form.querySelector('#feeNote');
   if (note) note.textContent = v > 0
     ? (canFee() ? 'سعر الشحن ' + money(v) + ' لمحافظة ' + gov + ' من قائمة أسعارك.' : 'محافظة ' + gov + ' مغطاة في قائمة أسعارك.')
-    : (gov ? 'محافظة ' + gov + ' مش في قائمة أسعارك — كلّم المكتب قبل ما تحفظ.' : 'يُحدَّد سعر الشحن من قائمة أسعار الشركة حسب المحافظة.');
+    : (gov ? 'محافظة ' + gov + ' ليست في قائمة أسعارك — تواصل مع المكتب قبل الحفظ.' : 'يُحدَّد سعر الشحن من قائمة أسعار الشركة حسب المحافظة.');
 });
 
 let searchTimer = null;
@@ -5081,6 +5288,11 @@ function uidOf(id) {
   return d ? d.uid : null;
 }
 // الشكل الذي يُكتب في Firestore (بدون كلمات مرور، وبمعرّفات المالك والمندوب للمطابقة)
+// اسم التاجر وهاتفه يُكتبان على الشحنة نفسها عند الإنشاء، فلا يحتاج المندوب قراءة ملفات التجار
+function withMerchant(d) {
+  const u = (db.users || []).find(x => Number(x.id) === Number(d.merchantId)) || {};
+  return Object.assign({}, d, { merchantName: String(u.name || d.merchantName || '').trim(), merchantPhone: String(u.phone || d.merchantPhone || '').trim() });
+}
 function fbDoc(c, x) {
   const d = JSON.parse(JSON.stringify(x));
   delete d.fbId; delete d.uid; delete d.pass;
@@ -5097,7 +5309,14 @@ function fbDoc(c, x) {
 function fbSettings() { return Object.assign({}, db.settings || {}, { seq: db.seq, numStart: numStart() }); }
 // دليل الأسماء: الاسم والدور فقط، يقرأه جميع المستخدمين (التاجر والمندوب لا يقرآن ملفات بعضهما)
 function fbDirRows() {
-  return (db.users || []).filter(u => u.uid).map(u => ({ id: u.id, name: u.name, role: u.fbRole || 'warehouse', uid: u.uid }));
+  return (db.users || []).filter(u => u.uid).map(u => {
+    const row = { id: u.id, name: u.name, role: u.fbRole || 'warehouse', uid: u.uid };
+    // المندوب لا يقرأ ملف التاجر، ويحتاج هاتفه ومحافظته وعنوانه للاتصال وتسليم المرتجعات
+    if (u.role === 'merchant' || u.fbRole === 'merchant') {
+      row.phone = u.phone || ''; row.gov = u.gov || ''; row.addr = u.addr || '';
+    }
+    return row;
+  });
 }
 const FB_BACKOFFICE = { owner: 1, manager: 1, accountant: 1, warehouse: 1, sales: 1, cs: 1 };
 function fbKey(c, x) { return c === 'users' ? (x.uid || String(x.id)) : String(x.id); }
@@ -5208,6 +5427,9 @@ function fbPushDoc(op) {
       tx.delete(ref);
       return { ok: true };
     }
+    // الإيصال الجديد معرّفه رقمه: وجوده مسبقًا يعني أن الرقم مستخدم، فلا نكتب فوقه
+    // (تعديل إيصال قائم — كالتراجع عنه — يبقى مسموحًا لأنه ليس إنشاءً)
+    if (op.c === 'pays' && server && !op.base) return { conflict: true };
     let out = op.data, didMerge = false;
     if (server && serverV !== baseV) {
       // جهاز آخر عدّل نفس المستند: نأخذ من تغييرنا الحقول التي غيّرها هذا المستخدم فقط
@@ -5253,13 +5475,19 @@ async function fbFlush() {
         const r = await fbPushDoc(op);
         done.push(op);
         if (r && r.merged) merged.push(op);
+        if (r && r.conflict && op.c === 'pays') {
+          // رقم إيصال مستخدم بالفعل: لا يُعاد الرقم ولا يُكتب فوق إيصال قائم
+          await refusedWrite(op, null, true);
+          continue;
+        }
         if (r && r.conflict) failed.push(op);
         else if (op.del) delete FBX.snap[op.c][op.id];
         else if (op.c === 'settings') FBX.snap.settings = JSON.stringify(op.data);
         else FBX.snap[op.c][op.id] = JSON.stringify(op.data);
       } catch (e) {
-        failed.push(op);
         console.warn('fb push ' + op.c + '/' + op.id, (e && (e.code || e.message)) || e);
+        if (await refusedWrite(op, e)) { done.push(op); continue; }
+        failed.push(op);
       }
     }
     outboxDrop(done.filter(o => failed.indexOf(o) < 0).map(o => o.c + '/' + o.id));
@@ -5283,7 +5511,149 @@ async function fbFlush() {
     if (FBX.again) { FBX.again = false; fbQueue(); }
   }
 }
-// شريط الحالة: يظهر فقط عندما يوجد ما يستحق الانتباه
+// كتابة رفضتها القواعد نهائيًا: لا تُعاد المحاولة، ويُعرض ما على السيرفر فعلاً
+function syncNote(text, restoreId) {
+  let el = document.getElementById('syncNote');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'syncNote';
+    el.style.cssText = 'position:fixed;inset-inline:0;bottom:0;z-index:60;background:#7a1d1d;color:#fff;padding:10px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;font-size:14px';
+    const t = document.createElement('span'); t.id = 'syncNoteText'; t.style.cssText = 'line-height:1.6';
+    const box = document.createElement('span'); box.style.cssText = 'display:flex;gap:8px;flex:none';
+    const rb = document.createElement('button'); rb.id = 'syncNoteRestore'; rb.textContent = 'استعادة ما كتبته';
+    rb.style.cssText = 'background:#fff;color:#7a1d1d;border:0;border-radius:6px;padding:5px 12px;cursor:pointer;font:inherit';
+    rb.onclick = function () {
+      const id = el.getAttribute('data-restore');
+      el.hidden = true;
+      if (!id) return;
+      restoreDraft(Number(id));
+    };
+    const cb = document.createElement('button'); cb.textContent = 'إخفاء';
+    cb.style.cssText = 'background:transparent;color:#fff;border:1px solid #fff6;border-radius:6px;padding:5px 12px;cursor:pointer;font:inherit';
+    cb.onclick = function () { el.hidden = true; };
+    box.appendChild(rb); box.appendChild(cb);
+    el.appendChild(t); el.appendChild(box);
+    document.body.appendChild(el);
+  }
+  el.hidden = false;
+  el.setAttribute('data-restore', restoreId ? String(restoreId) : '');
+  document.getElementById('syncNoteText').textContent = text;
+  document.getElementById('syncNoteRestore').hidden = !restoreId;
+}
+// مسودة التعديل المرفوض: تعود للحقول كما كتبها المستخدم، ولا تُرسل قبل أن يراها
+function restoreDraft(id) {
+  const d = (db.drafts || {})[String(id)];
+  if (!d) return;
+  const i = (db.orders || []).findIndex(x => String(x.id) === String(id));
+  if (i >= 0) db.orders[i] = Object.assign({}, db.orders[i], d.fields);
+  delete db.drafts[String(id)];
+  db.orderId = Number(id); db.edit = Number(id); db.view = 'order';
+  save(); render();
+}
+function refusedWrite(op, err, force) {
+  const c = String((err && (err.code || err.message)) || '');
+  if (!force && c.indexOf('permission-denied') < 0 && c.indexOf('invalid-argument') < 0) return Promise.resolve(false);
+  const row = op.data || op.base || {};
+  const isOrder = op.c === 'orders';
+  const label = isOrder ? 'الشحنة ' + code(row) : (op.c === 'users' ? 'المستخدم «' + String(row.name || '') + '»' : 'السجل');
+  let hasDraft = false;
+  if (isOrder && op.base && op.data && !op.del) {
+    const draft = {};
+    Object.keys(op.data).forEach(k => {
+      if (k === 'v') return;
+      if (JSON.stringify(op.data[k]) !== JSON.stringify(op.base[k])) draft[k] = op.data[k];
+    });
+    if (Object.keys(draft).length) {
+      db.drafts = db.drafts || {};
+      db.drafts[String(op.id)] = { ts: now(), by: (me && me.name) || '', fields: draft };
+      hasDraft = true;
+    }
+  }
+  const ref = op.c === 'settings' ? FBX.db.doc('settings/main') : FBX.db.collection(op.c).doc(String(op.id));
+  return ref.get().then(sn => {
+    const server = sn && sn.exists ? (sn.data() || {}) : null;
+    if (op.c === 'orders') {
+      const i = (db.orders || []).findIndex(x => String(x.id) === String(op.id));
+      if (server) {
+        const fixed = Object.assign({}, server, { id: Number(op.id) || op.id });
+        if (i >= 0) db.orders[i] = fixed; else db.orders.push(fixed);
+        FBX.snap.orders[String(op.id)] = JSON.stringify(server);
+        FBX.ver['orders/' + op.id] = Number(server.v) || 0;
+      } else if (i >= 0) {
+        db.orders.splice(i, 1); delete FBX.snap.orders[String(op.id)];
+      }
+    } else if (op.c === 'users') {
+      const i = (db.users || []).findIndex(x => String(x.id) === String(op.id));
+      if (server) {
+        if (i >= 0) db.users[i] = Object.assign({}, db.users[i], server); else db.users.push(server);
+        FBX.snap.users[String(op.id)] = JSON.stringify(server);
+      } else if (i >= 0) { db.users.splice(i, 1); delete FBX.snap.users[String(op.id)]; }
+    }
+    save();
+    notify(['manager', 'staff', 'merchant', 'courier'], 'رُفض حفظ تعديل على ' + label + ' لأن جهازًا آخر عدّله — عُرضت النسخة المحفوظة على السيرفر');
+    syncNote(isOrder ? 'هذه الشحنة تغيّرت على السيرفر، وعُرضت لك حالتها المحفوظة.' + (hasDraft ? ' تعديلك لم يُحفظ، ويمكنك استعادة ما كتبته ومراجعته قبل إعادة الإرسال.' : '')
+      : 'رُفض حفظ تعديل على ' + label + ' لأن جهازًا آخر عدّله، وعُرضت النسخة المحفوظة على السيرفر.', hasDraft ? op.id : 0);
+    render();
+    return true;
+  }).catch(() => { syncNote('رُفض حفظ تعديل على ' + label + '، وتعذّر عرض النسخة المحفوظة. أعد تحميل الصفحة.', 0); return true; });
+}
+// ===== تصفير بيانات التشغيل: حذف بدفعات، وإيقاف عند أول فشل =====
+const RESET_COLLS = [
+  { c: 'orders', label: 'الشحنات' },
+  { c: 'custodies', label: 'العهود وإقفال الأيام' },
+  { c: 'pays', label: 'إيصالات دفع التجار' },
+  { c: 'audit', label: 'سجل الحركات' },
+  { c: 'notifs', label: 'الإشعارات' }
+];
+function resetCounts() {
+  if (!FB_ONLINE || !FBX) return Promise.resolve([]);
+  return Promise.all(RESET_COLLS.map(x => FBX.db.collection(x.c).get()
+    .then(s => ({ c: x.c, label: x.label, n: s.docs.length }))
+    .catch(() => ({ c: x.c, label: x.label, n: -1 }))));
+}
+async function resetRun(word) {
+  if (!me || me.fbRole !== 'owner') return;
+  if (String(word || '').trim() !== 'تصفير') { alert('اكتب كلمة «تصفير» كما هي للتأكيد.'); return; }
+  if (!FB_ONLINE || !FBX) { alert('التصفير يحتاج اتصالًا بالإنترنت.'); return; }
+  if (!confirm('سيُحذف نهائيًا: الشحنات، العهود وإقفال الأيام، إيصالات الدفع، سجل الحركات، الإشعارات.\n\nويبقى: المستخدمون والإعدادات والأسعار والفروع والدليل.\n\nهل تريد المتابعة؟')) return;
+  db.resetFail = ''; db.resetDone = ''; db.resetCount = null; render();
+  const done = [];
+  for (const item of RESET_COLLS) {
+    let n = 0;
+    try {
+      while (true) {
+        const snap = await FBX.db.collection(item.c).limit(200).get();
+        if (!snap.docs.length) break;
+        for (const d of snap.docs) { await FBX.db.collection(item.c).doc(d.id).delete(); n++; }
+      }
+      done.push({ label: item.label, n: n });
+    } catch (e) {
+      let left = -1;
+      try { const s2 = await FBX.db.collection(item.c).get(); left = s2.docs.length; } catch (e2) { left = -1; }
+      db.resetFail = 'فشل حذف «' + item.label + '»' + (left >= 0 ? ' — بقي ' + left + ' مستندًا' : ' — تعذّر عدّ الباقي') +
+        '. ما حُذف قبل ذلك: ' + (done.length ? done.map(d => d.label + ' ' + d.n).join('، ') : 'لا شيء') + '. أعد المحاولة لإكمال التصفير.';
+      save(); render();
+      return;
+    }
+  }
+  // تنظيف الذاكرة المحلية والعدّاد: أول بوليصة بعد التصفير = رقم البداية
+  db.orders = []; db.custodies = []; db.pays = []; db.audit = []; db.notifs = [];
+  db.resetCount = null;
+  const start = numStart();
+  try {
+    await FBX.db.doc('counters/' + companyId()).set({ last: start - 1 }, { merge: true });
+    db.seq = start;
+  } catch (e) {
+    db.resetFail = 'حُذفت البيانات، لكن تعذّر إرجاع العدّاد إلى ' + (start - 1) + '، فترقيم البوالص سيكمل من حيث انتهى.';
+  }
+  ['orders', 'custodies', 'pays', 'audit', 'notifs'].forEach(c => { if (FBX.snap && FBX.snap[c]) FBX.snap[c] = {}; });
+  outboxWrite(outboxRead().filter(e => ['orders', 'custodies', 'pays', 'audit', 'notifs'].indexOf(e.c) < 0));
+  db.resetDone = 'تم التصفير: ' + done.map(d => d.label + ' ' + d.n).join('، ') + '. أول بوليصة جديدة ستكون برقم ' + start + '.';
+  logAct('تصفير بيانات التشغيل: ' + done.map(d => d.label + ' ' + d.n).join('، '));
+  save();
+  db.view = 'ship'; render();
+}
+// شريط الحالة: يظهر فقط عندما يستحق الانتباه
 function fbSyncChip() {
   if (!FB_ONLINE) return;
   const pending = outboxCount();
@@ -5313,7 +5683,10 @@ async function fbResumeOutbox() {
       }
       done.push(e);
       applyOutbox(e, r && r.data);
-    } catch (err) { break; }
+    } catch (err) {
+      if (await refusedWrite(e, err)) { done.push(e); continue; }
+      break;
+    }
   }
   outboxDrop(done.map(e => e.c + '/' + e.id));
   if (done.length) {
@@ -5432,7 +5805,8 @@ async function fbLoadAll() {
     if (name === 'users' && !FB_BACKOFFICE[role] && FBX.selfDoc) return [FBX.selfDoc];
     // المال يُقرأ لصاحب العلاقة فقط: المكتب المالي كله، والتاجر مدفوعاته، والمندوب عمولاته
     const moneyRole = ['owner', 'manager', 'accountant'].indexOf(role) >= 0;
-    if (name === 'directory' && role === 'merchant') return [];
+    // الدليل للمكتب فقط: المندوب يأخذ اسم التاجر وهاتفه من شحناته
+    if (name === 'directory' && (role === 'merchant' || role === 'courier')) return [];
     if (name === 'priceLists' && role === 'courier') return [];
     if (name === 'edits' && role === 'courier') return [];
     if (!moneyRole && ['audit', 'custodies', 'commLedger', 'pays'].indexOf(name) >= 0 &&
@@ -5510,8 +5884,13 @@ async function fbLoadAll() {
     });
   });
   const dir = {};
-  (data.directory || []).forEach(d => { dir[String(d.id)] = { name: d.name, role: d.role, uid: d.uid || d.fbId }; });
-  users.forEach(u => { dir[String(u.id)] = { name: u.name, role: u.fbRole, uid: u.uid }; });
+  // الدليل يحمل بيانات التاجر التي يحتاجها المندوب: الاسم والهاتف والمحافظة والعنوان
+  const loadedDir = {};
+  (data.directory || []).forEach(d => {
+    loadedDir[String(d.id)] = d;
+    dir[String(d.id)] = { name: d.name, role: d.role, uid: d.uid || d.fbId, phone: d.phone || '', gov: d.gov || '', addr: d.addr || '' };
+  });
+  users.forEach(u => { dir[String(u.id)] = { name: u.name, role: u.fbRole, uid: u.uid, phone: u.phone || '', gov: u.gov || '', addr: u.addr || '' }; });
 
   const plain = k => (data[k] || []).map(x => Object.assign({}, x, { id: Number(x.id) || x.id }));
   db = {
@@ -5532,6 +5911,7 @@ async function fbLoadAll() {
     db.priceLists.map(x => x.id), db.branches.map(x => x.id));
   db.seq = Math.max.apply(null, [Number((st || {}).seq) || 0].concat(ids.filter(x => typeof x === 'number' && isFinite(x)))) + 1;
   db.wbPaper = db.settings.wbPaper || 'a4'; db.wbPer = db.settings.wbPer || 1;
+  dirFromOrders();
   save();
   FBX.ver = {};
   FB_COLLS.forEach(c => {
@@ -5539,7 +5919,34 @@ async function fbLoadAll() {
     rows.forEach(x => { FBX.ver[c + '/' + fbKey(c, x)] = Number(x.v) || 0; });
   });
   FBX.snap = fbSnapshot();
+  // دليل قديم بلا هاتف/محافظة/عنوان للتاجر: نكمل الصفوف الناقصة في أول اتصال
+  if (me && FB_BACKOFFICE[me.fbRole]) {
+    let needDir = false;
+    fbDirRows().forEach(r => {
+      const k = String(r.id), was = loadedDir[k] || {};
+      const diff = String(was.phone || '') !== String(r.phone || '') || String(was.gov || '') !== String(r.gov || '') ||
+        String(was.addr || '') !== String(r.addr || '') || String(was.name || '') !== String(r.name || '');
+      if (diff) { delete FBX.snap.directory[k]; needDir = true; }
+    });
+    if (needDir) fbQueue();
+  }
   fbResumeOutbox();
+}
+// مفاتيح البيانات: كل ما عداها حالة شاشة يجب أن تبقى بعد التحديث الهادئ
+const DB_DATA_KEYS = ['users', 'dir', 'orders', 'pickups', 'edits', 'notifs', 'audit', 'priceLists', 'branches',
+  'pays', 'custodies', 'commLedger', 'settings', 'seq', 'wbPaper', 'wbPer'];
+function softRefresh() {
+  const old = db;
+  const oldSearch = searchQ;
+  return fbLoadAll().then(function () {
+    Object.keys(old).forEach(function (k) {
+      if (DB_DATA_KEYS.indexOf(k) < 0) db[k] = old[k];
+    });
+    searchQ = oldSearch;
+    dirFromOrders();
+    render();
+    fbSyncChip();
+  }).catch(function () { });
 }
 async function fbSession(u) {
   // حالة الدخول قد تُبلَّغ مرتين لنفس المستخدم: نحمّل مرة واحدة
@@ -5601,7 +6008,7 @@ async function fbSession(u) {
     if (!FB_ONLINE || FBX.busy || document.hidden || outboxCount()) return;
     const a = document.activeElement;
     if (a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) return;
-    fbLoadAll().then(function () { render(); fbSyncChip(); }).catch(function () { });
+    softRefresh();
   }, 20000);
   const bp = brandParts();
   document.title = bp.big + ' ' + bp.small;
@@ -5639,7 +6046,9 @@ async function fbCreateUser(d) {
     role: d.fbRole, on: d.on !== false, branch: d.branch || 1, perms: d.perms || [],
     createdBy: Number(d.createdBy) || 0
   }, { merge: false });
-  await FBX.db.collection('directory').doc(String(d.id)).set({ id: d.id, name: d.name, role: d.fbRole, uid: newUid }, { merge: false });
+  const dirDoc = { id: d.id, name: d.name, role: d.fbRole, uid: newUid };
+  if (d.role === 'merchant' || d.fbRole === 'merchant') { dirDoc.phone = d.phone || ''; dirDoc.gov = d.gov || ''; dirDoc.addr = d.addr || ''; }
+  await FBX.db.collection('directory').doc(String(d.id)).set(dirDoc, { merge: false });
   const keys = [];
   if (d.phone) keys.push(normIdent(d.phone));
   if (d.username) keys.push(String(d.username).trim().toLowerCase());

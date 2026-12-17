@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.24';
+const BUILD = '2026-12-15.28';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -618,6 +618,8 @@ function payRecord(merchantId, kind, orderIds, total, method) {
 function payNet(x) {
   if (!x) return 0;
   if (x.state === 'فقدت') return Number((x.lost || {}).amount) || 0;
+  // قبل التسليم لا تحصيل ولا صافي: لا نعرض رقمًا سالبًا
+  if (x.state !== 'تم التسليم') return 0;
   return collOf(x) - (x.fee || 0);
 }
 // مستحق على الشركة لهذا التاجر: شحنة مسلَّمة، أو تعويض شحنة مفقودة بمبلغ
@@ -671,14 +673,34 @@ function unlockNow() {
   if (box) box.remove();
   resetLock();
 }
+// بريد حساب الدخول الحقيقي: من معرّفات الدخول (رقم أو اسم مستخدم) أو البريد المسجّل
+async function authEmailOf(u) {
+  const keys = [];
+  if (u && u.phone) keys.push(normPhone(u.phone));
+  if (u && (u.username || u.user)) keys.push(String(u.username || u.user).trim().toLowerCase());
+  if (u && u.email) keys.push(String(u.email));
+  if (me && me.email) keys.push(String(me.email));
+  for (const key of keys) {
+    if (!key) continue;
+    if (key.indexOf('@') >= 0) return key;
+    try {
+      const d = await FBX.db.collection('identifiers').doc(normIdent(key)).get();
+      const em = d && d.exists ? String((d.data() || {}).email || '') : '';
+      if (em) return em;
+    } catch (e) { }
+  }
+  return '';
+}
 async function tryUnlock(pass) {
-  const email = (me && (me.email || me.user)) || '';
-  try {
-    if (FB_ONLINE && FBX && FBX.auth && email) {
+  if (FB_ONLINE && FBX && FBX.auth) {
+    try {
+      const u = (db.users || []).find(v => v.id === me.id) || {};
+      const email = await authEmailOf(u);
+      if (!email) return false;
       await FBX.auth.signInWithEmailAndPassword(email, pass);
       return true;
-    }
-  } catch (e) { return false; }
+    } catch (e) { return false; }
+  }
   const u = (db.users || []).find(v => v.id === me.id) || {};
   return String(u.pass || '') === String(pass || '');
 }
@@ -767,13 +789,14 @@ function menuFor(u) {
 }
 
 function render() {
+  try { if (me && db.view) localStorage.setItem('meteors_view', db.view); } catch (e) { }
   if (!me) {
     const wait = !!(FBX && (!fbAuthDone || fbBusy));
     $('#login').hidden = false; $('#app').hidden = true;
     if ($('#fbLogin')) $('#fbLogin').hidden = !!(wait || fbRetry);
     const note = $('#loginNote');
     if (note) note.textContent = fbRetry ? 'أنت مسجّل الدخول، لكن بيانات الشركة لم تصل. تحقق من الاتصال ثم أعد المحاولة.'
-      : wait ? 'جارٍ التحقق من الجلسة…'
+      : wait ? 'جارٍ الدخول…'
       : !FBX ? 'اختر حسابًا من القائمة أدناه.'
       : FBX.persist === 'memory' ? 'المتصفح لا يحفظ الجلسة، ستحتاج للدخول في كل مرة. ادخل بالبريد الإلكتروني أو رقم الهاتف أو اسم المستخدم.'
       : 'ادخل بالبريد الإلكتروني أو رقم الهاتف أو اسم المستخدم.';
@@ -1121,7 +1144,7 @@ function impParse(text) {
     const g = c => (idx[c] >= 0 ? String(r[idx[c]] === undefined || r[idx[c]] === null ? '' : r[idx[c]]).trim() : '');
     const merchantName = g('التاجر');
     const name = g('اسم العميل'), phone = g('هاتف العميل'), phone2 = g('هاتف 2'), gov = g('المحافظة'), area = g('المنطقة'), addr = g('العنوان');
-    const mu = db.users.find(u => u.role === 'merchant' && (u.name === merchantName || u.user === merchantName));
+    const mu = db.users.find(u => u.role === 'merchant' && (u.name === merchantName || u.user === merchantName || String(u.id) === String(merchantName).trim()));
     const desc = g('وصف المنتج');
     const cod = Number(String(g('المبلغ المطلوب')).replace(/[^\d.]/g, ''));
     let fee = Number(String(g('سعر الشحن')).replace(/[^\d.]/g, ''));
@@ -1135,7 +1158,10 @@ function impParse(text) {
     else if (GOVS.indexOf(gov) < 0) errs.push('محافظة غير معروفة: ' + gov);
     if (!addr) errs.push('العنوان فارغ');
     if (!(cod > 0)) errs.push('المبلغ المطلوب يجب أن يكون رقمًا أكبر من صفر');
-    if (!(fee > 0) && mu) fee = feeFor(mu.id, gov);
+    const listFee = mu ? feeFor(mu.id, gov) : 0;
+    const hasList = !!(mu && Number(mu.priceList) > 0);
+    if (hasList && !(listFee > 0)) errs.push('المحافظة «' + gov + '» مش في قائمة أسعار التاجر');
+    else if (!(fee > 0) && listFee > 0) fee = listFee;
     if (!(fee > 0)) errs.push('لا يوجد سعر شحن لهذه المحافظة: اكتب سعر الشحن أو اضبط قائمة أسعار التاجر');
     items.push({ line: i + 2, merchantId: mu ? mu.id : 0, merchant: merchantName, name: name, phone: normPhone(phone), phone2: normPhone(phone2), gov: gov, area: area, addr: addr, desc: desc, cod: cod, fee: fee, errs: errs });
   });
@@ -1257,7 +1283,7 @@ function wbF(label, val, extra) {
 function wbX(o) {
   const m = db.users.find(u => u.id === o.merchantId) || {};
   const custNo = (o.cust.code ? o.cust.code + ' · ' : '') + (o.cust.phone || '') +
-    '<br>' + (o.cust.phone2 || o.cust.phone || '');
+    (o.cust.phone2 ? '<br>' + o.cust.phone2 : '');
   return '<div class="wbx">' +
     '<div class="wbx-top">' +
       '<div class="wbx-cod"><span>المطلوب تحصيله</span><b>' + money(o.cod) + '</b></div>' +
@@ -2025,6 +2051,7 @@ function newForm(merchantLocked) {
     (merchantLocked ? '<label>المبلغ المطلوب<input name="cod" type="number" min="0" required></label>' : '') +
     (merchantLocked && canFee() ? '<label>سعر الشحن (من قائمتك)<input name="fee" type="number" min="0" readonly class="ro"></label>' +
       '<p class="hint" id="feeNote">يُحدَّد سعر الشحن من قائمة أسعار الشركة حسب المحافظة.</p>' : '') +
+    (merchantLocked && !canFee() ? '<p class="hint" id="feeNote">سعر الشحن يُحدَّد من قائمة أسعار الشركة حسب المحافظة.</p>' : '') +
     '<button class="main-btn" type="submit">حفظ البوليصة</button>' +
     '<div class="alert warn" id="orderErr" hidden style="grid-column:1/-1"></div></form>';
 }
@@ -2670,12 +2697,10 @@ function page() {
               '<td' + (courierOwed(u.id) > 0 ? ' class="bad"' : '') + '>' + money(courierOwed(u.id)) + '</td>' : '') +
             '<td><button class="mini" data-printcourier="' + u.id + '">كشف</button>' + (canLock(u) ? '<button class="mini" data-lock="' + u.id + '">' + (u.on ? 'إيقاف' : 'تفعيل') + '</button>' : '') + '</td></tr>';
         }).join('') + '</table></div>' +
-        '<div class="head" style="margin-top:20px"><h2>إضافة مندوب</h2></div>' +
-        '<form class="form" id="cf">' +
-        '<label>اسم المندوب<input name="cname2" required></label>' +
-        '<label>الهاتف<input name="cphone2" inputmode="tel" required></label>' +
-        '<label>الفرع<select name="cbranch">' + db.branches.map(b => '<option value="' + b.id + '">' + b.name + '</option>').join('') + '</select></label>' +
-        '<button class="main-btn" type="submit">إضافة مندوب</button></form>';
+        '<div class="head" style="margin-top:20px"><h2>إضافة مندوب</h2><p>المندوب يُضاف من «المستخدمين» بدور «مندوب»، فيُنشأ له دخول بكلمة مرور من أول يوم</p></div>' +
+        (can('users.manage')
+          ? '<div class="filters"><button class="main-btn" data-go="users">افتح المستخدمين لإضافة مندوب</button></div>'
+          : '<p class="empty">إضافة المناديب تحتاج صلاحية إدارة المستخدمين.</p>');
       break;
     }
     case 'cashboard': {
@@ -2945,9 +2970,8 @@ function page() {
             ((u.addRoles || []).length && can('users.add') ? ' <span class="chip s-3">ينشئ: ' + u.addRoles.map(r => ROLE[r] || r).join('، ') + '</span>' : '') + '</td>' +
           '<td>' + (mayTouchUser(u)
             ? (canLock(u) ? '<button class="mini" data-lock="' + u.id + '">' + (u.on ? 'إيقاف' : 'تفعيل') + '</button>' : '') +
-              (FB_ONLINE
-                ? '<button class="mini" data-resetpw="' + u.id + '">إعادة تعيين كلمة المرور</button>'
-                : (iAmOwner() && u.id !== me.id && u.role !== 'manager' ? '<button class="mini" data-deluser="' + u.id + '">حذف</button>' : ''))
+              (FB_ONLINE ? '<button class="mini" data-resetpw="' + u.id + '">إعادة تعيين كلمة المرور</button>' : '') +
+              (iAmOwner() && u.id !== me.id && u.fbRole !== 'owner' ? '<button class="mini" data-deluser="' + u.id + '">حذف</button>' : '')
             : '') + '</td></tr>').join('') + '</table></div>' : '<p class="empty">لم تُضِف أي مستخدم بعد.</p>');
       break;
     }
@@ -3441,12 +3465,32 @@ document.addEventListener('click', e => {
     const u = db.users.find(v => v.id == t.dataset.deluser);
     if (!u) return;
     if (u.id === me.id) { alert('لا يمكنك حذف حسابك أنت.'); return; }
-    if (u.role === 'manager') { alert('لا يمكنك حذف حساب مدير.'); return; }
-    if (!mayTouchUser(u)) { alert('لا يمكنك حذف حساب أعلى منك.'); return; }
-    if (!confirm('تحذف حساب ' + u.name + '؟')) return;
+    if (u.fbRole === 'owner' || u.role === 'manager') { alert('لا يمكنك حذف حساب المالك أو المدير.'); return; }
+    // لا يُحذف حساب له أثر مالي أو شحنات: الإيقاف هو الصح
+    const links = [];
+    if (db.orders.some(x => x.merchantId === u.id)) links.push('شحنات مسجلة باسمه');
+    if (db.orders.some(x => x.courierId === u.id || x.holder === u.id)) links.push('شحنات مسندة إليه أو في عهدته');
+    if ((db.pays || []).some(x => x.merchantId === u.id)) links.push('مدفوعات مستحقات');
+    if ((db.custodies || []).some(x => x.from === u.id || x.to === u.id)) links.push('عهود أو إقفالات');
+    if ((db.commLedger || []).some(x => x.courierId === u.id)) links.push('عمولات');
+    if ((db.pickups || []).some(x => x.merchantId === u.id || x.courierId === u.id)) links.push('طلبات استلام');
+    if (links.length) {
+      alert('مش هينفع نحذف «' + u.name + '» لأن عليه: ' + links.join('، ') + '.\n\nحذفه هيقطع السجلات عن صاحبها. استخدم «إيقاف» بدل الحذف، فيتوقف عن الدخول وتبقى سجلاته كما هي.');
+      return;
+    }
+    const label = FB_ROLE_LABEL[u.fbRole] || ROLE[u.role] || '';
+    if (!confirm('تحذف حساب «' + u.name + '» (' + label + ') نهائيًا؟\n\nهيتشال من قائمة المستخدمين ومن دليل الأسماء، ومعرّف الدخول بتاعه (الهاتف/اسم المستخدم) هيتشال كمان فلا يقدر يدخل بالرقم.\n\nحساب Firebase نفسه لا يمكن حذفه من المتصفح؛ لو حاول يدخل بحساب قديم هيتوقف عند التحقق من الجلسة برسالة «هذا الحساب غير مسجل في الشركة».\n\nمفيش شحنات ولا مبالغ ولا عهود مرتبطة بيه.')) return;
+    const uKeys = [];
+    if (u.phone) uKeys.push(normIdent(u.phone));
+    if (u.username) uKeys.push(normIdent(u.username));
     db.users = db.users.filter(v => v.id != u.id);
-    logAct('حذف حساب ' + u.name);
-    render(); return;
+    if (db.dir) delete db.dir[String(u.id)];
+    logAct('حذف حساب ' + u.name + (label ? ' (' + label + ')' : ''));
+    render();
+    if (FB_ONLINE && FBX && uKeys.length) {
+      uKeys.forEach(k => { if (k) FBX.db.collection('identifiers').doc(k).delete().catch(() => { }); });
+    }
+    return;
   }
   if (t = e.target.closest('[data-pfilter]')) { db.pfilter = t.dataset.pfilter; render(); return; }
   if (t = e.target.closest('[data-pcancel]')) {
@@ -4808,17 +4852,17 @@ document.addEventListener('change', e => {
   if (!form) return;
   const govEl = form.querySelector('[name="cgov"]');
   const feeEl = form.querySelector('[name="fee"]');
-  if (!govEl || !feeEl) return;
+  if (!govEl) return;
   const mEl = form.querySelector('[name="merchantId"]');
   const editing = form.id === 'ef' ? db.orders.find(v => v.id === db.edit) : null;
   const mid = mEl ? Number(mEl.value) : (editing ? editing.merchantId : me.id);
   const gov = String(govEl.value).trim();
   const v = feeFor(mid, gov);
-  if (v > 0) feeEl.value = v;
+  if (feeEl && v > 0) feeEl.value = v;
   const note = form.querySelector('#feeNote');
   if (note) note.textContent = v > 0
-    ? 'سعر الشحن ' + money(v) + ' لمحافظة ' + gov + ' من قائمة أسعارك.'
-    : (gov ? 'هذه المحافظة غير مغطاة في قائمة أسعارك. تواصل مع الشركة.' : 'يُحدَّد سعر الشحن من قائمة أسعار الشركة حسب المحافظة.');
+    ? (canFee() ? 'سعر الشحن ' + money(v) + ' لمحافظة ' + gov + ' من قائمة أسعارك.' : 'محافظة ' + gov + ' مغطاة في قائمة أسعارك.')
+    : (gov ? 'محافظة ' + gov + ' مش في قائمة أسعارك — كلّم المكتب قبل ما تحفظ.' : 'يُحدَّد سعر الشحن من قائمة أسعار الشركة حسب المحافظة.');
 });
 
 let searchTimer = null;
@@ -5040,6 +5084,11 @@ function uidOf(id) {
 function fbDoc(c, x) {
   const d = JSON.parse(JSON.stringify(x));
   delete d.fbId; delete d.uid; delete d.pass;
+  if (c === 'orders') {
+    const mu = (db.users || []).find(u => u.id === Number(x.merchantId)) || {};
+    d.merchantName = mu.name || '';
+    d.merchantPhone = mu.phone || '';
+  }
   if (c === 'users') { d.role = x.fbRole || 'warehouse'; delete d.perms; if (x.perms) d.perms = x.perms; }
   // كل الربط برقم السجل (merchantId/courierId) لا بالـ UID، حتى لو أُعيد إنشاء الحساب
   // البيانات تفضل مربوطة بنفس التاجر/المندوب
@@ -5098,10 +5147,10 @@ function fbDiff() {
     const rows = c === 'directory' ? fbDirRows() : (db[c] || []);
     rows.forEach(x => {
       const id = fbKey(c, x);
-      if (cur[id] !== old[id]) ops.push({ c: c, id: id, base: old[id] ? JSON.parse(old[id]) : null, ver: FBX.ver[c + '/' + id] || 0, data: JSON.parse(cur[id]) });
+      if (cur[id] !== old[id]) ops.push({ c: c, id: id, u: (me && me.uid) || '', base: old[id] ? JSON.parse(old[id]) : null, ver: FBX.ver[c + '/' + id] || 0, data: JSON.parse(cur[id]) });
     });
     if (c !== 'directory') Object.keys(old).forEach(id => {
-      if (!cur[id]) ops.push({ c: c, id: id, base: JSON.parse(old[id]), ver: FBX.ver[c + '/' + id] || 0, del: 1 });
+      if (!cur[id]) ops.push({ c: c, id: id, u: (me && me.uid) || '', base: JSON.parse(old[id]), ver: FBX.ver[c + '/' + id] || 0, del: 1 });
     });
   });
   if (snap.settings !== FBX.snap.settings) {
@@ -5137,6 +5186,18 @@ function fbPushDoc(op) {
   const f = FBX.db;
   const ref = op.c === 'settings' ? f.doc('settings/main') : f.collection(op.c).doc(op.id);
   const key = op.c + '/' + op.id;
+  // سجل الحركات يُضاف فقط ولا يُعدَّل، فلا يحتاج معاملة تقرأ المستند قبل الكتابة
+  if (op.c === 'notifs' && !op.del) {
+    const nrow = Object.assign({}, op.data, { v: (Number(op.data && op.data.v) || 0) + 1 });
+    return ref.set(nrow, { merge: false }).then(() => ({ ok: true, data: nrow }));
+  }
+  if (op.c === 'audit' && !op.del) {
+    const row = Object.assign({}, op.data, { v: (Number(op.data && op.data.v) || 0) + 1 });
+    if (typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.FieldValue) {
+      row.at = firebase.firestore.FieldValue.serverTimestamp();
+    } else { delete row.at; }
+    return ref.set(row, { merge: false }).then(() => ({ ok: true, data: row }));
+  }
   const baseV = Number(op.ver) || 0;
   return f.runTransaction(tx => tx.get(ref).then(s => {
     const server = (s && s.exists) ? (s.data() || {}) : null;
@@ -5227,6 +5288,7 @@ function fbSyncChip() {
   if (!FB_ONLINE) return;
   const pending = outboxCount();
   const b = $('#demoBadge');
+  if (pending && FBX.busy) { fbSetSync('جارٍ إرسال ' + cnt(pending, 'تغيير', 'تغييرين', 'تغييرات') + '…', true); return; }
   if (pending) { fbSetSync(cnt(pending, 'تغيير', 'تغييران', 'تغييرات') + ' بانتظار الإرسال — لا تغلق الصفحة', true); return; }
   if (FBX.busy) { fbSetSync('جارٍ الإرسال…', true); return; }
   fbSetSync('', false);
@@ -5234,7 +5296,12 @@ function fbSyncChip() {
 // إعادة إرسال ما بقي من جلسة سابقة، ودمجه في الذاكرة حتى تعرضه الشاشات
 async function fbResumeOutbox() {
   if (!FB_ONLINE || !FBX) return;
-  const list = outboxRead();
+  // صفوف مستخدم آخر على نفس الجهاز لا تُرسل باسمنا
+  const mine = (me && me.uid) || '';
+  const all = outboxRead();
+  const foreign = all.filter(e => e.u && mine && e.u !== mine);
+  if (foreign.length) outboxDrop(foreign.map(e => e.c + '/' + e.id));
+  const list = all.filter(e => !e.u || !mine || e.u === mine);
   if (!list.length) { fbSyncChip(); return; }
   const done = [];
   for (const e of list) {
@@ -5361,13 +5428,21 @@ window.addEventListener('pagehide', () => { if (FB_ONLINE) { fbPersistNow(); fbQ
 async function fbLoadAll() {
   const f = FBX.db, uid = FBX.user.uid, role = me.fbRole;
   const grab = async (name) => {
+    // مستند المستخدم قُرئ بالفعل في فحص الجلسة، فلا نقرأه مرة ثانية
+    if (name === 'users' && !FB_BACKOFFICE[role] && FBX.selfDoc) return [FBX.selfDoc];
     // المال يُقرأ لصاحب العلاقة فقط: المكتب المالي كله، والتاجر مدفوعاته، والمندوب عمولاته
     const moneyRole = ['owner', 'manager', 'accountant'].indexOf(role) >= 0;
+    if (name === 'directory' && role === 'merchant') return [];
+    if (name === 'priceLists' && role === 'courier') return [];
+    if (name === 'edits' && role === 'courier') return [];
     if (!moneyRole && ['audit', 'custodies', 'commLedger', 'pays'].indexOf(name) >= 0 &&
       !(name === 'pays' && role === 'merchant') && !(name === 'commLedger' && role === 'courier')) {
-      // غير المكتب المالي يقرأ إقفال اليوم فقط، لأن شاشاته تمنع التعديل على يوم مقفول
-      if (name !== 'custodies') return [];
-      return (await f.collection('custodies').where('type', '==', 'dayclose').get()).docs.map(d => Object.assign({}, d.data() || {}, { fbId: d.id }));
+      // غير المكتب المالي يقرأ إقفال اليوم فقط (المكتب والمندوب)، لأن شاشاته تمنع التعديل على يوم مقفول
+      if (name !== 'custodies' || role === 'merchant') return [];
+      try {
+        const ss = await f.collection('custodies').where('type', '==', 'dayclose').get();
+        return ss.docs.map(d => Object.assign({}, d.data() || {}, { fbId: d.id }));
+      } catch (e) { console.warn('fb read custodies', (e && (e.code || e.message)) || e); return []; }
     }
     if (name === 'users' && !FB_BACKOFFICE[role]) {
       const d = await f.doc('users/' + uid).get();
@@ -5407,14 +5482,18 @@ async function fbLoadAll() {
     return s.docs.map(d => { const o = d.data() || {}; o.fbId = d.id; return o; });
   };
   const data = {};
-  for (const n of FB_COLLS) {
-    try { data[n] = await grab(n); }
-    catch (e) { data[n] = null; console.warn('fb read ' + n, (e && (e.code || e.message)) || e); }
-  }
+  // المستخدمون أولًا: بعض الأدوار تبني قراءاتها على قائمة التجار
+  try { data.users = await grab('users'); }
+  catch (e) { data.users = null; console.warn('fb read users', (e && (e.code || e.message)) || e); }
   if (data.users === null) throw new Error('users-unreadable');
-  if (FB_BACKOFFICE[role]) { try { FBX.count = await fbOrdersCount(); } catch (e) { FBX.count = null; } }
-  let st = null;
-  try { const d = await f.doc('settings/main').get(); st = d.exists ? d.data() : null; } catch (e) { st = null; }
+  // الباقي معًا: لا ينتظر أي منها الآخر، فيقل عدد الرحلات المتتابعة من 12 إلى 2
+  const rest = FB_COLLS.filter(n => n !== 'users');
+  const jobs = rest.map(n => grab(n).then(v => [n, v]).catch(e => { console.warn('fb read ' + n, (e && (e.code || e.message)) || e); return [n, null]; }));
+  if (FB_BACKOFFICE[role]) jobs.push(fbOrdersCount().then(c => ['__count', c]).catch(() => ['__count', null]));
+  jobs.push(f.doc('settings/main').get().then(d => ['__settings', d.exists ? d.data() : null]).catch(() => ['__settings', null]));
+  const done = await Promise.all(jobs);
+  done.forEach(pair => { if (pair[0] === '__count') FBX.count = pair[1]; else if (pair[0] === '__settings') data.__settings = pair[1]; else data[pair[0]] = pair[1]; });
+  const st = data.__settings;
 
   const users = (data.users || []).map((u, i) => {
     const fbRole = u.role || 'warehouse';
@@ -5423,7 +5502,9 @@ async function fbLoadAll() {
       name: String(u.name || '').trim(),
       phone: u.phone || '', username: u.username || '', emailInternal: !!u.emailInternal,
       role: FB_APP_ROLE[fbRole] || 'staff',
-      perms: Array.isArray(u.perms) ? u.perms : (FB_PERMS[fbRole] || []),
+      perms: (fbRole === 'merchant')
+        ? MPERMS_DEFAULT.concat((Array.isArray(u.perms) ? u.perms : []).filter(p => MPERMS_DEFAULT.indexOf(p) < 0 && p !== 'audit.view'))
+        : (Array.isArray(u.perms) ? u.perms : (FB_PERMS[fbRole] || [])),
       createdBy: Number(u.createdBy) || 0,
       on: u.on !== false
     });
@@ -5461,6 +5542,9 @@ async function fbLoadAll() {
   fbResumeOutbox();
 }
 async function fbSession(u) {
+  // حالة الدخول قد تُبلَّغ مرتين لنفس المستخدم: نحمّل مرة واحدة
+  if (FBX.sessionUid === u.uid && FBX.sessionDone) return;
+  FBX.sessionUid = u.uid; FBX.sessionDone = false;
   FBX.user = u;
   fbBusy = true;
   // قراءة سجل المستخدم: خطأ الشبكة يُعاد، ولا يعني أبدًا أن الحساب غير مسجل
@@ -5477,6 +5561,8 @@ async function fbSession(u) {
   if (!snap || !snap.exists) { fbBusy = false; await FBX.auth.signOut(); $('#loginErr').textContent = 'هذا الحساب غير مسجل في الشركة. تواصل مع المدير.'; render(); return; }
   const d = snap.data() || {};
   if (d.on === false) { fbBusy = false; await FBX.auth.signOut(); $('#loginErr').textContent = 'الحساب موقوف.'; render(); return; }
+  // نحتفظ بمستند المستخدم من فحص الجلسة بدل قراءته مرة ثانية في التحميل
+  FBX.selfDoc = Object.assign({}, d, { fbId: u.uid });
   FB_ONLINE = true;
   const fbRole = d.role || 'warehouse';
   me = Object.assign({}, d, {
@@ -5506,12 +5592,25 @@ async function fbSession(u) {
     if (!s.exists) { FBX.auth.signOut(); $('#loginErr').textContent = 'هذا الحساب غير مسجل في الشركة. تواصل مع المدير.'; return; }
     if ((s.data() || {}).on === false) { FBX.auth.signOut(); $('#loginErr').textContent = 'الحساب موقوف.'; }
   }, () => { });
-  fbBusy = false; fbRetry = null;
+  fbBusy = false; fbRetry = null; FBX.sessionDone = true;
   clearInterval(FBX.selfT);
   FBX.selfT = setInterval(() => { fbCheckSelf(); }, 45000);
+  // تحديث هادئ: يعيد قراءة البيانات كل 20 ثانية إن لم يكن هناك تعديل غير مُرسل أو حقل مفتوح
+  clearInterval(FBX.pollT);
+  FBX.pollT = setInterval(function () {
+    if (!FB_ONLINE || FBX.busy || document.hidden || outboxCount()) return;
+    const a = document.activeElement;
+    if (a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) return;
+    fbLoadAll().then(function () { render(); fbSyncChip(); }).catch(function () { });
+  }, 20000);
   const bp = brandParts();
   document.title = bp.big + ' ' + bp.small;
-  db.view = ''; clearSearch(); render();
+  clearSearch();
+  try {
+    const lv = localStorage.getItem('meteors_view') || '';
+    db.view = lv && VIEWS_OK.indexOf(lv) >= 0 ? lv : '';
+  } catch (e) { db.view = ''; }
+  render();
   loadChip();
   fbLoadRest();
 }
@@ -5570,6 +5669,11 @@ function localBanner() {
   requestAnimationFrame(fit);
   setTimeout(fit, 300);
 }
+// الشاشات التي يجوز أن تعود إليها الصفحة بعد إعادة التحميل
+const VIEWS_OK = ['dash', 'sdash', 'smer', 'ship', 'import', 'reports', 'ret', 'csdash', 'follow', 'batch', 'money',
+  'edits', 'pick', 'branch', 'acc', 'report', 'own', 'maccounts', 'caccounts', 'cashboard', 'aging', 'dayclose',
+  'ledger', 'settings', 'brs', 'prices', 'users', 'pass', 'notifs', 'audit', 'mdash', 'mpick', 'mprices', 'mprof',
+  'macc', 'cdash', 'cpick', 'cash'];
 function fbStart() {
   if (!FBX) {
     localBanner();
@@ -5589,7 +5693,7 @@ function fbStart() {
   }).then(() => {
     FBX.auth.onAuthStateChanged(async u => {
       fbAuthDone = true;
-      if (!u) { FBX.user = null; FB_ONLINE = false; me = null; fbRetry = null; render(); return; }
+      if (!u) { FBX.user = null; FBX.sessionUid = null; FBX.sessionDone = false; FBX.selfDoc = null; FB_ONLINE = false; me = null; fbRetry = null; render(); return; }
       $('#loginErr').textContent = '';
       try { await fbSession(u); }
       catch (err) {

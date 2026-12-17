@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.39';
+const BUILD = '2026-12-15.43';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -932,10 +932,13 @@ function render() {
   if (!me) {
     const wait = !!(FBX && (!fbAuthDone || fbBusy));
     $('#login').hidden = false; $('#app').hidden = true;
-    if ($('#fbLogin')) $('#fbLogin').hidden = !!(wait || fbRetry);
+    // نموذج الدخول يظهر فورًا على جهاز لا جلسة سابقة له؛ وعلى جهاز معروف ننتظر الجلسة القائمة
+    let known = '';
+    try { known = localStorage.getItem('meteors_last_uid') || ''; } catch (e) { known = ''; }
+    if ($('#fbLogin')) $('#fbLogin').hidden = !!fbRetry || (wait && !!known);
     const note = $('#loginNote');
     if (note) note.textContent = fbRetry ? 'أنت مسجّل الدخول، لكن بيانات الشركة لم تصل. تحقق من الاتصال ثم أعد المحاولة.'
-      : wait ? 'جارٍ الدخول…'
+      : wait ? 'جارٍ التحقق من الجلسة… يمكنك الدخول الآن.'
       : !FBX ? 'اختر حسابًا من القائمة أدناه.'
       : FBX.persist === 'memory' ? 'المتصفح لا يحفظ الجلسة، ستحتاج للدخول في كل مرة. ادخل بالبريد الإلكتروني أو رقم الهاتف أو اسم المستخدم.'
       : 'ادخل بالبريد الإلكتروني أو رقم الهاتف أو اسم المستخدم.';
@@ -3013,9 +3016,11 @@ function page() {
             '<p class="hint">نزّل نسخة احتياطية قبل التصفير إن كنت تحتاج سجلًا لما دُفع للتجار والمناديب.</p>' +
             '<div class="filters"><button class="mini" data-resetcount="1">احسب ما سيُحذف</button></div>' +
             (db.resetCount ? '<div class="tablewrap"><table class="tb"><tr><th>البيانات</th><th>عدد المستندات</th></tr>' +
-              db.resetCount.map(r => '<tr><td>' + r.label + '</td><td class="mono">' + r.n + '</td></tr>').join('') + '</table></div>' : '') +
+              db.resetCount.map(r => '<tr><td>' + r.label + '</td><td class="mono">' + (r.n < 0 ? (r.denied ? 'لا صلاحية للقراءة' : 'تعذّر العدّ') : r.n) + '</td></tr>').join('') + '</table></div>' +
+              (db.resetCount.some(r => r.n < 0) ? '<p class="hint" style="color:#c33">هذا الحساب لا يملك صلاحية قراءة كل ما سيُحذف، فلن يعمل التصفير. سجّل الدخول بحساب المالك.</p>' : '') : '') +
             '<label style="display:block;margin-top:12px">اكتب كلمة «تصفير» لتأكيد الحذف<input id="resetWord" autocomplete="off" placeholder="تصفير"></label>' +
             '<div class="filters"><button class="main-btn" style="width:auto;padding:9px 18px;background:#7a1d1d" data-resetrun="1">تصفير بيانات التشغيل</button></div>' +
+            (db.resetProgress ? '<p class="hint"><b>' + db.resetProgress + '</b></p>' : '') +
             (db.resetDone ? '<p class="hint"><b>' + db.resetDone + '</b></p>' : '') +
             (db.resetFail ? '<p class="hint" style="color:#c33"><b>التصفير توقف: ' + db.resetFail + '</b></p>' : '') +
             '</div>'
@@ -3385,6 +3390,13 @@ function page() {
     }
   }
   $('#page').innerHTML = h;
+  // شاشات المال: علامة واضحة أن الأرقام محفوظة من آخر فتح حتى تصل قراءة جديدة
+  if (FBX.cached && ['money', 'dayclose', 'reports', 'ledger', 'caccounts', 'cashboard', 'mdash'].indexOf(db.view) >= 0) {
+    const note = document.createElement('div');
+    note.className = 'filters';
+    note.innerHTML = '<span class="chip s-2">أرقام محفوظة من آخر فتح — تُحدَّث الآن</span>';
+    $('#page').insertBefore(note, $('#page').firstChild);
+  }
 }
 
 // على شاشة الموبايل تتكدس مرشحات التاريخ بدل ما تنضغط في سطر واحد
@@ -5167,14 +5179,43 @@ const FB_CFG = {
 let FBX = (function () {
   try {
     if (typeof firebase === 'undefined' || !firebase.initializeApp) return null;
-    if (typeof firebase.auth !== 'function' || typeof firebase.firestore !== 'function') return null;
+    if (typeof firebase.auth !== 'function') return null;
     const app = (firebase.apps && firebase.apps.length) ? firebase.app() : firebase.initializeApp(FB_CFG);
-    const fdb = firebase.firestore();
-    // كاش على الجهاز: الفتحة الثانية تقرأ من الكاش، والقراءات المدفوعة تكون التغييرات فقط
-    try { fdb.enablePersistence({ synchronizeTabs: true }).catch(function () { }); } catch (e) { }
-    return { app: app, auth: firebase.auth(), db: fdb, user: null, snap: null, ver: {}, retryN: 0, busy: false, again: false, more: null, count: null, done: 0 };
+    // Firestore لا ينزل مع أول فتح: يُحمَّل بعد نجاح الدخول، فتكون فتحة الدخول أخف
+    let fdb = null;
+    if (typeof firebase.firestore === 'function') {
+      fdb = firebase.firestore();
+      try { fdb.enablePersistence({ synchronizeTabs: true }).catch(function () { }); } catch (e) { }
+    }
+    return { app: app, auth: firebase.auth(), db: fdb, user: null, snap: null, ver: {}, retryN: 0, busy: false, again: false, more: null, count: null, done: 0, ready: null };
   } catch (e) { return null; }
 })();
+// تحميل SDK Firestore عند الحاجة فقط (بعد الدخول أو عند وجود جلسة سابقة)
+const FB_FIRESTORE_SRC = 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore-compat.js';
+function fbLoadFirestore() {
+  if (!FBX) return Promise.resolve(null);
+  if (FBX.db) return Promise.resolve(FBX.db);
+  if (FBX.ready) return FBX.ready;
+  FBX.ready = new Promise(function (res, rej) {
+    const done = function () {
+      try {
+        if (typeof firebase.firestore !== 'function') { rej(new Error('firestore-sdk')); return; }
+        const fdb = firebase.firestore();
+        try { fdb.enablePersistence({ synchronizeTabs: true }).catch(function () { }); } catch (e) { }
+        FBX.db = fdb;
+        res(fdb);
+      } catch (e) { rej(e); }
+    };
+    if (typeof firebase.firestore === 'function') { done(); return; }
+    const sc = document.createElement('script');
+    sc.src = FB_FIRESTORE_SRC;
+    sc.async = true;
+    sc.onload = done;
+    sc.onerror = function () { rej(new Error('firestore-sdk')); };
+    document.head.appendChild(sc);
+  });
+  return FBX.ready;
+}
 // ?demo=1 أو meteors_offline=1 = نسخة تجريبية على الجهاز بالرغم من وجود Firebase
 const FB_DEMO = /(\?|&)demo=1/.test(location.search) || localStorage.getItem('meteors_offline') === '1';
 if (FB_DEMO) FBX = null;
@@ -5496,6 +5537,8 @@ async function fbFlush() {
       notify(['manager', 'staff'], 'تم دمج تعديلك مع تعديل آخر على ' + label + ' — راجعها');
     });
     if (merged.length) { save(); render(); }
+    // أي تعديل وصل السيرفر: نحدّث الشاشة من مصدرها بدل انتظار التحديث الدوري
+    if (done.length) fbTouchRefresh();
     if (failed.length) {
       FBX.retryN = Math.min((FBX.retryN || 0) + 1, 6);
       const wait = [2000, 5000, 15000, 30000, 60000, 120000][FBX.retryN - 1];
@@ -5609,33 +5652,52 @@ function resetCounts() {
   if (!FB_ONLINE || !FBX) return Promise.resolve([]);
   return Promise.all(RESET_COLLS.map(x => FBX.db.collection(x.c).get()
     .then(s => ({ c: x.c, label: x.label, n: s.docs.length }))
-    .catch(() => ({ c: x.c, label: x.label, n: -1 }))));
+    .catch(e => ({ c: x.c, label: x.label, n: -1, denied: String((e && (e.code || e.message)) || '').indexOf('permission-denied') >= 0 }))));
 }
 async function resetRun(word) {
-  if (!me || me.fbRole !== 'owner') return;
+  if (!me) { alert('سجّل الدخول أولًا.'); return; }
+  if (me.fbRole !== 'owner') { alert('هذا الحساب لا يملك صلاحية التصفير. التصفير للمالك وحده.'); return; }
   if (String(word || '').trim() !== 'تصفير') { alert('اكتب كلمة «تصفير» كما هي للتأكيد.'); return; }
   if (!FB_ONLINE || !FBX) { alert('التصفير يحتاج اتصالًا بالإنترنت.'); return; }
   if (!confirm('سيُحذف نهائيًا: الشحنات، العهود وإقفال الأيام، إيصالات الدفع، سجل الحركات، الإشعارات.\n\nويبقى: المستخدمون والإعدادات والأسعار والفروع والدليل.\n\nهل تريد المتابعة؟')) return;
-  db.resetFail = ''; db.resetDone = ''; db.resetCount = null; render();
+  db.resetFail = ''; db.resetDone = ''; db.resetCount = null; db.resetProgress = 'جارٍ البدء…'; render();
   const done = [];
+  const progress = t => { db.resetProgress = t; if (db.view === 'settings') render(); };
   for (const item of RESET_COLLS) {
     let n = 0;
     try {
       while (true) {
         const snap = await FBX.db.collection(item.c).limit(200).get();
         if (!snap.docs.length) break;
-        for (const d of snap.docs) { await FBX.db.collection(item.c).doc(d.id).delete(); n++; }
+        progress('جارٍ الحذف: ' + item.label + ' — ' + n);
+        // حذف بدفعات: ٤٠٠ مستند في الطلب الواحد بدل مستند لكل رحلة
+        for (let i = 0; i < snap.docs.length; i += 400) {
+          const part = snap.docs.slice(i, i + 400);
+          const bt = FBX.db.batch();
+          part.forEach(d => bt.delete(FBX.db.collection(item.c).doc(d.id)));
+          await bt.commit();
+          n += part.length;
+          progress('جارٍ الحذف: ' + item.label + ' — ' + n);
+        }
       }
       done.push({ label: item.label, n: n });
+      progress('تم حذف ' + item.label + ': ' + n);
     } catch (e) {
+      const code = String((e && (e.code || e.message)) || e);
+      const denied = code.indexOf('permission-denied') >= 0;
       let left = -1;
       try { const s2 = await FBX.db.collection(item.c).get(); left = s2.docs.length; } catch (e2) { left = -1; }
-      db.resetFail = 'فشل حذف «' + item.label + '»' + (left >= 0 ? ' — بقي ' + left + ' مستندًا' : ' — تعذّر عدّ الباقي') +
-        '. ما حُذف قبل ذلك: ' + (done.length ? done.map(d => d.label + ' ' + d.n).join('، ') : 'لا شيء') + '. أعد المحاولة لإكمال التصفير.';
+      db.resetProgress = '';
+      db.resetFail = (denied
+        ? 'هذا الحساب لا يملك صلاحية الحذف. لم يُكمل «' + item.label + '»' + (done.length ? ' (حُذف قبل ذلك: ' + done.map(d => d.label + ' ' + d.n).join('، ') + ')' : '') + '. سجّل الدخول بحساب المالك ثم أعد المحاولة.'
+        : 'فشل حذف «' + item.label + '»' + (left >= 0 ? ' — بقي ' + left + ' مستندًا' : ' — تعذّر عدّ الباقي') +
+          '. ما حُذف قبل ذلك: ' + (done.length ? done.map(d => d.label + ' ' + d.n).join('، ') : 'لا شيء') + '. أعد المحاولة لإكمال التصفير.')
+        + '\nتفصيل الخطأ: ' + code;
       save(); render();
       return;
     }
   }
+  db.resetProgress = '';
   // تنظيف الذاكرة المحلية والعدّاد: أول بوليصة بعد التصفير = رقم البداية
   db.orders = []; db.custodies = []; db.pays = []; db.audit = []; db.notifs = [];
   db.resetCount = null;
@@ -5651,15 +5713,34 @@ async function resetRun(word) {
   db.resetDone = 'تم التصفير: ' + done.map(d => d.label + ' ' + d.n).join('، ') + '. أول بوليصة جديدة ستكون برقم ' + start + '.';
   logAct('تصفير بيانات التشغيل: ' + done.map(d => d.label + ' ' + d.n).join('، '));
   save();
+  render();
+  alert('تم التصفير.\n' + done.map(d => d.label + ': ' + d.n).join('\n') + '\nأول بوليصة جديدة ستكون برقم ' + start + '.');
   db.view = 'ship'; render();
 }
 // شريط الحالة: يظهر فقط عندما يستحق الانتباه
+// تحديث هادئ بعد أي تعديل ناجح: يحفظ الشاشة والبحث والفلتر ويعيد قراءة البيانات
+let fbTouchT = null;
+function fbTouchRefresh() {
+  clearTimeout(fbTouchT);
+  fbTouchT = setTimeout(function () {
+    if (!FB_ONLINE || FBX.busy || document.hidden || outboxCount()) return;
+    if (typeof fbDiff === 'function' && fbDiff().length) return;
+    const a = document.activeElement;
+    if (a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) return;
+    softRefresh();
+  }, 600);
+}
+// أرقام محفوظة: تُعلَّم بوضوح حتى لا تبدو حديثة
+function cacheNote() {
+  return FBX.cached ? '<div class="filters"><span class="chip s-2">أرقام محفوظة من آخر فتح — تُحدَّث الآن</span></div>' : '';
+}
 function fbSyncChip() {
   if (!FB_ONLINE) return;
   const pending = outboxCount();
   const b = $('#demoBadge');
   if (pending && FBX.busy) { fbSetSync('جارٍ إرسال ' + cnt(pending, 'تغيير', 'تغييرين', 'تغييرات') + '…', true); return; }
   if (pending) { fbSetSync(cnt(pending, 'تغيير', 'تغييران', 'تغييرات') + ' بانتظار الإرسال — لا تغلق الصفحة', true); return; }
+  if (FBX.cached) { fbSetSync('بيانات محفوظة من آخر فتح — تُحدَّث الآن', true); return; }
   if (FBX.busy) { fbSetSync('جارٍ الإرسال…', true); return; }
   fbSetSync('', false);
 }
@@ -5906,6 +5987,9 @@ async function fbLoadAll() {
     }, st || {})
   };
   if (!db.branches.length) db.branches = [{ id: 1, name: 'الجيزة', main: true }];
+  // الأحدث أولًا في السجلات، فلا يتغير ترتيبها بعد التحديث الهادئ
+  const byTs = (a, b) => String((b && b.ts) || '').localeCompare(String((a && a.ts) || ''));
+  ['pays', 'custodies', 'audit', 'notifs', 'edits', 'pickups'].forEach(c => { if (Array.isArray(db[c])) db[c].sort(byTs); });
   // العدّاد مشترك: قوائم الأسعار والفروع تأخذ أرقامها منه أيضًا، فلا يصح أن يعود للوراء بعد إعادة التحميل
   const ids = [].concat(db.users.map(x => x.id), db.orders.map(x => x.id), db.pickups.map(x => x.id), db.notifs.map(x => x.id),
     db.priceLists.map(x => x.id), db.branches.map(x => x.id));
@@ -5954,6 +6038,28 @@ async function fbSession(u) {
   FBX.sessionUid = u.uid; FBX.sessionDone = false;
   FBX.user = u;
   fbBusy = true;
+  // SDK Firestore ينزل الآن فقط، بعد أن صار هناك من يدخل
+  try { await fbLoadFirestore(); }
+  catch (e) {
+    fbBusy = false; fbRetry = u; FB_ONLINE = false; me = null;
+    console.warn('firestore sdk', (e && e.message) || e);
+    $('#loginErr').textContent = 'تعذّر تحميل خدمة البيانات. تحقق من الاتصال ثم أعد المحاولة.';
+    render(); return;
+  }
+  // أول رسم فوري من آخر نسخة محفوظة على الجهاز، قبل أي انتظار للشبكة
+  let lastUid = '';
+  try { lastUid = localStorage.getItem('meteors_last_uid') || ''; } catch (e) { lastUid = ''; }
+  if (!FBX.painted && db && (db.users || []).length && lastUid === u.uid) {
+    const cu = (db.users || []).find(x => x.uid === u.uid);
+    if (cu) {
+      me = Object.assign({}, cu, { uid: u.uid, fbRole: cu.fbRole || cu.role || 'warehouse', role: FB_APP_ROLE[cu.fbRole || cu.role] || cu.role || 'staff',
+        perms: Array.isArray(cu.perms) ? cu.perms : (FB_PERMS[cu.fbRole || cu.role] || []) });
+      FBX.cached = true;
+      FBX.painted = true;
+      $('#login').hidden = true; $('#app').hidden = false;
+      render(); fbSyncChip();
+    }
+  }
   // قراءة سجل المستخدم: خطأ الشبكة يُعاد، ولا يعني أبدًا أن الحساب غير مسجل
   let snap = null, lastErr = null;
   for (let i = 0; i < 5; i++) {
@@ -5979,6 +6085,9 @@ async function fbSession(u) {
     on: true, name: d.name || u.email
   });
   resetLock();
+  // الهيكل يظهر الآن؛ البيانات تملؤه بعد قليل
+  if (!FBX.painted) { $('#login').hidden = true; $('#app').hidden = false; render(); }
+  FBX.painted = true;
   // تحميل بقية البيانات: نُعيد المحاولة عند انقطاع مؤقت بدل الرجوع لشاشة الدخول
   let loadErr = null;
   for (let i = 0; i < 3; i++) {
@@ -5991,6 +6100,8 @@ async function fbSession(u) {
     render(); return;
   }
   me = db.users.find(x => x.uid === u.uid) || me;
+  FBX.cached = false;
+  try { localStorage.setItem('meteors_last_uid', u.uid); } catch (e) { }
   fbSyncChip();
   if (FBX.watch) { try { FBX.watch(); } catch (e) { } }
   FBX.watch = FBX.db.doc('users/' + u.uid).onSnapshot(s => {
@@ -6102,7 +6213,7 @@ function fbStart() {
   }).then(() => {
     FBX.auth.onAuthStateChanged(async u => {
       fbAuthDone = true;
-      if (!u) { FBX.user = null; FBX.sessionUid = null; FBX.sessionDone = false; FBX.selfDoc = null; FB_ONLINE = false; me = null; fbRetry = null; render(); return; }
+      if (!u) { FBX.user = null; FBX.sessionUid = null; FBX.sessionDone = false; FBX.selfDoc = null; FB_ONLINE = false; me = null; fbRetry = null; FBX.painted = false; FBX.cached = false; try { localStorage.removeItem('meteors_last_uid'); } catch (e) { } render(); return; }
       $('#loginErr').textContent = '';
       try { await fbSession(u); }
       catch (err) {

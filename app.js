@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.48';
+const BUILD = '2026-12-15.54';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -39,7 +39,7 @@ const PERMS = [
   ['users.add', 'إضافة مستخدمين', G_ADM],
   ['users.deactivate', 'إيقاف وتفعيل الحسابات', G_ADM],
   ['branches.manage', 'الفروع', G_ADM],
-  ['settings.manage', 'إعدادات الشركة', G_ADM]
+  ['settings.manage', 'إعدادات السيستم', G_ADM]
 ];
 const SPERMS = [
   ['orders.note', 'يسجّل ملاحظة أو مكالمة على شحنات تجاره', 'تجاري'],
@@ -130,6 +130,20 @@ function addrRest(c) {
   return [c.area, c.addr].map(function (v) { return String(v === undefined || v === null ? '' : v).trim(); }).filter(Boolean).join(' — ');
 }const ATT_DEFAULT = ['العميل غير موجود', 'لا يوجد رد على الهاتف', 'العنوان غير صحيح', 'رفض الاستلام', 'طلب تأجيل'];
 const RET_DEFAULT = ['العميل غير موجود', 'العميل رفض الاستلام', 'لا يوجد رد على الهاتف', 'الطلب أُلغي', 'العنوان غير صحيح'];
+// أسباب محفوظة بالعامية في إعدادات قديمة: تُستبدل بالفصحى، والسجلات القديمة تبقى كما هي
+const REASON_FIX = {
+  'العميل مش موجود': 'العميل غير موجود',
+  'مفيش رد على التليفون': 'لا يوجد رد على الهاتف',
+  'مفيش رد على التليفون ': 'لا يوجد رد على الهاتف',
+  'العنوان غلط': 'العنوان غير صحيح',
+  'الطلب اتلغى': 'الطلب أُلغي',
+  'العميل رفض': 'رفض الاستلام',
+  'العميل مش بيرد': 'لا يوجد رد على الهاتف'
+};
+function fixReasons(list) {
+  if (!Array.isArray(list)) return list;
+  return list.map(function (x) { const k = String(x || '').trim(); return REASON_FIX[k] || x; });
+}
 const MPERMS = [
   ['orders.view', 'يرى قائمة شحناته', 'شحناته'],
   ['orders.create', 'ينشئ شحنة جديدة بنفسه', 'شحناته'],
@@ -463,7 +477,17 @@ function paintBrands() {
   document.title = p.big + ' ' + p.small;
 }
 paintBrands();
-function save() { localStorage.setItem(KEY, JSON.stringify(db)); if (FB_ONLINE && typeof fbQueue === 'function') fbQueue(); }
+function save() {
+  localStorage.setItem(KEY, JSON.stringify(db));
+  if (FB_ONLINE && typeof fbQueue === 'function') { try { FBX.unsaved = true; } catch (e) { } fbQueue(); }
+}
+// هل ما على الشاشة لم يؤكده الخادم بعد؟
+function unsentNow() {
+  if (!FB_ONLINE) return true;
+  if (FBX && FBX.unsaved) return true;
+  if (FBX && FBX.busy) return true;
+  try { return outboxCount() > 0; } catch (e) { return false; }
+}
 function uid() { return db.seq++; }
 function brName(id) { const b = db.branches.find(x => x.id === id); return b ? b.name : '—'; }
 function userName(id) {
@@ -891,7 +915,7 @@ function officeItems(skip, strict) {
   if (can('branches.manage')) put('brs', 'الفروع');
   if (canManageUsers()) put('users', 'المستخدمين');
   if (can('audit.view')) put('audit', 'سجل الحركة');
-  if (can('settings.manage')) { put('notifs', 'الإشعارات'); put('settings', 'إعدادات الشركة'); }
+  if (can('settings.manage')) { put('notifs', 'الإشعارات'); put('settings', 'إعدادات السيستم'); }
   return m;
 }
 // عناصر الدور الخاصة، كل واحد بصلاحيته
@@ -2364,7 +2388,9 @@ function page() {
           const ph = String(x.cust.phone || '').replace(/[^0-9+]/g, '');
           const ph2 = String(x.cust.phone2 || '').replace(/[^0-9+]/g, '');
           return '<div class="card"><h3>' + code(x) + ' <span class="chip s-' + STATES.indexOf(x.state) + '">' + x.state + '</span></h3>' +
-            '<p>الموضع الحالي <b>' + stageOf(x) + '</b> · ' + (x.courierId ? 'المندوب ' + userName(x.courierId) : 'بدون مندوب') + ' · آخر حركة <span class="tsl">' + lastMove(x) + '</span></p>' +
+            '<p>الموضع الحالي <b>' + stageOf(x) + '</b>' +
+              (x.courierId ? (userName(x.courierId) !== '—' ? ' · المندوب ' + userName(x.courierId) : '') : ' · بدون مندوب') +
+              ' · آخر حركة <span class="tsl">' + lastMove(x) + '</span></p>' +
             '<p>العميل <b>' + x.cust.name + '</b> · ' + x.cust.gov + '</p>' +
             '<p>' + (ph ? '<a class="phonelink" href="tel:' + ph + '">' + x.cust.phone + '</a>' : '—') +
             (ph2 ? ' · <a class="phonelink" href="tel:' + ph2 + '">' + x.cust.phone2 + '</a>' : '') + '</p>' +
@@ -2645,7 +2671,7 @@ function page() {
         '<div class="tablewrap"><table class="tb"><tr><th>التاجر</th><th>مسلمة</th><th>تحصيل</th>' + (canFee() ? '<th>شحن الشركة</th><th>دُفع للتاجر</th><th>الباقي للتاجر</th>' : '') + '</tr>' +
         Object.keys(ms).map(k => '<tr><td>' + userName(Number(k)) + '</td><td>' + ms[k].delivered + '</td><td>' + money(ms[k].cod) + '</td>' + (canFee() ? '<td>' + money(ms[k].fees) + '</td><td>' + money(ms[k].paid) + '</td><td>' + money(ms[k].due) + '</td>' : '') + '</tr>').join('') + '</table></div>' +
         '<div class="searchbar"><input id="aq2" placeholder="بحث بالبوليصة أو التاجر أو اسم العميل أو الهاتف" value="' + (db.aq2 || '') + '"></div>' +
-        '<div class="head" style="margin-top:22px"><h2>مستحقات التاجر — شحنة بشحنة</h2><p>' + (remitOn ? 'يُتاح الدفع بعد استلام الشركة التحصيل من المندوب' : 'الدفع متاح لكل طلب مسلَّم حسب إعدادات الشركة') + '</p></div>' +
+        '<div class="head" style="margin-top:22px"><h2>مستحقات التاجر — شحنة بشحنة</h2><p>' + (remitOn ? 'يُتاح الدفع بعد استلام الشركة التحصيل من المندوب' : 'الدفع متاح لكل طلب مسلَّم حسب إعدادات السيستم') + '</p></div>' +
         '<div class="filters"><label>طريقة دفع المستحقات <select class="sel" id="payMethod">' + PAY_METHODS.map(m => '<option>' + m + '</option>').join('') + '</select></label></div>' +
         '<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-bottom:12px">' +
         (canFee() ? '<div class="stat"><b>' + money(unpaid.filter(x => x.cash || !remitOn).reduce((a, x) => a + payNet(x), 0)) + '</b><span>متاح للدفع</span></div>' : '') +
@@ -3006,7 +3032,8 @@ function page() {
           ? '<div class="searchbar" style="margin-top:8px"><input id="new' + kind + '" placeholder="سبب جديد"><button class="mini" data-add' + kind + '="1">+ إضافة سبب</button></div>' +
             '<p class="hint">إذا حذفت سببًا فلن تتغير الطلبات القديمة المسجلة به، وسيظل ظاهرًا في كشوفها.</p>'
           : '<p class="hint">التعديل للمدير فقط. أنت تستخدم القائمة كما هي.</p>');
-      h = (me.role === 'manager' ? '<div class="head"><h2>النسخ الاحتياطي</h2><p>نسخة كاملة من كل البيانات، مع الكشوف والعهود وإيصالات الدفع، تنزلها وتحتفظ بها</p></div>' +
+      h = '<div class="head"><h2>إعدادات السيستم</h2><p>الإعدادات التي تتحكم في عمل النظام بالكامل</p></div>' +
+        (me.role === 'manager' ? '<div class="head" style="margin-top:20px"><h2>النسخ الاحتياطي</h2><p>نسخة كاملة من كل البيانات، مع الكشوف والعهود وإيصالات الدفع، تنزلها وتحتفظ بها</p></div>' +
         '<div class="filters"><button class="main-btn" style="width:auto;padding:9px 18px" data-backup="1">تنزيل نسخة كاملة</button>' +
         '<button class="mini" data-pickrestore="1">استعادة نسخة</button>' +
         '<input id="restoreFile" type="file" accept=".json,application/json" hidden></div>' +
@@ -3015,7 +3042,7 @@ function page() {
           ? '<div class="head" style="margin-top:20px"><h2>تصفير بيانات التشغيل</h2>' +
             '<p>يحذف كل الشحنات والعهود والمدفوعات وسجل الحركات والإشعارات نهائيًا، ويترك المستخدمين والإعدادات والأسعار والدليل كما هي. لا يمكن التراجع عن الحذف.</p></div>' +
             '<div class="card"><p>يُحذف: الشحنات، العهود وإقفال الأيام، إيصالات دفع التجار، سجل الحركات، الإشعارات.</p>' +
-            '<p>يبقى كما هو: المستخدمون، إعدادات الشركة، قوائم الأسعار، الفروع، دليل الأسماء، معرّفات الدخول.</p>' +
+            '<p>يبقى كما هو: المستخدمون، إعدادات السيستم، قوائم الأسعار، الفروع، دليل الأسماء، معرّفات الدخول.</p>' +
             '<p class="hint">نزّل نسخة احتياطية قبل التصفير إن كنت تحتاج سجلًا لما دُفع للتجار والمناديب.</p>' +
             '<div class="filters"><button class="mini" data-resetcount="1">احسب ما سيُحذف</button></div>' +
             (db.resetCount ? '<div class="tablewrap"><table class="tb"><tr><th>البيانات</th><th>عدد المستندات</th></tr>' +
@@ -3028,7 +3055,6 @@ function page() {
             (db.resetFail ? '<p class="hint" style="color:#c33"><b>التصفير توقف: ' + db.resetFail + '</b></p>' : '') +
             '</div>'
           : '') +
-        '<div class="head"><h2>إعدادات الشركة</h2><p>الإعدادات التي تتحكم في عمل النظام بالكامل</p></div>' +
         '<form class="form" id="sf">' +
         '<label>اسم الشركة<input name="company" value="' + (st.company || '') + '" required></label>' +
         '<label>ترقيم البوالص يبدأ من<input name="numStart" type="number" min="1" value="' + (st.numStart || 1) + '"></label>' +
@@ -4566,8 +4592,8 @@ document.addEventListener('submit', async e => {
     if (me.role === 'merchant' && x.state !== 'مرفوع') {
       if (pendingEdit(x.id)) { alert('يوجد طلب تعديل على هذا الطلب في انتظار الموافقة بالفعل.'); db.edit = 0; render(); return; }
       db.edits = db.edits || [];
-      db.edits.unshift({ id: uid(), ts: now(), orderId: x.id, merchantId: me.id, by: me.name, byId: me.id, status: 'pending', fields: fields });
-      x.hist.push({ ts: now(), by: me.name, text: 'طلب تعديل من التاجر — بانتظار الموافقة (' + ch.join(' | ') + ')' });
+      // الشحنة نفسها لا تُمسّ: التاجر لا يكتبها بعد «مرفوع»، فالسجل يُكتب في طلب التعديل وحده
+      db.edits.unshift({ id: uid(), ts: now(), orderId: x.id, merchantId: me.id, by: me.name, byId: me.id, status: 'pending', fields: fields, note: ch.join(' | ') });
       logAct('طلب تعديل على ' + code(x) + ' من ' + me.name + ': ' + ch.join(' | '));
       notify(['manager', 'staff'], 'طلب تعديل من ' + me.name + ' على ' + code(x) + ' — بانتظار الموافقة');
       db.edit = 0; db.view = 'mdash'; render();
@@ -4928,7 +4954,7 @@ document.addEventListener('submit', async e => {
     db.settings.lockMin = isNaN(lk) ? 15 : Math.max(0, lk);
     db.settings.requireRemit = f.get('requireRemit') ? 1 : 0;
     db.settings.branchScope = f.get('branchScope') ? 1 : 0;
-    logAct('حفظ إعدادات الشركة (محاولات: ' + before + ' ← ' + db.settings.maxAttempts + ')');
+    logAct('حفظ إعدادات السيستم (محاولات: ' + before + ' ← ' + db.settings.maxAttempts + ')');
     paintBrands(); render(); resetLock(); return;
   }
   if (e.target.id === 'bf') {
@@ -5201,10 +5227,14 @@ const FB_NATIVE_CONFIRM = (typeof window !== 'undefined' && window.confirm) ? wi
 if (typeof window !== 'undefined') {
   window.__nativeConfirm = FB_NATIVE_CONFIRM;
   window.alert = function (m) {
-    if (window.__test_mode) { FB_NATIVE_ALERT(m); return; }
+    const txt = String(m || '').trim();
+    const ok = /^تم|^حُفظ|^حُدِّث/.test(txt);
+    // النجاح يُعلَن بعد تأكيد الخادم فقط؛ وما زال في الطريق يُقال عنه ذلك صراحةً
+    const queued = ok && typeof unsentNow === 'function' && unsentNow();
+    const said = queued ? txt + ' — لم تصل للشركة بعد، وستُرسل عند عودة الاتصال' : txt;
+    if (window.__test_mode) { FB_NATIVE_ALERT(said); return; }
     if (typeof uiToast !== 'function') return;
-    // رسائل النجاح تبدأ بـ«تم» — لون أخضر، وغيرها أحمر
-    uiToast(m, /^تم|^حُفظ|^حُدِّث/.test(String(m || '').trim()) ? 'ok' : 'bad');
+    uiToast(said, queued ? 'warn' : ok ? 'ok' : 'bad');
   };
 }
 const FB_FIRESTORE_SRC = 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore-compat.js';
@@ -5328,8 +5358,43 @@ async function fbSignIn(ident, pass) {
   return FBX.auth.signInWithEmailAndPassword(email, pass);
 }
 // رسالة الدخول: فشل قراءة المعرّف ليس كلمة مرور خطأ
+// رسائل الحقول الإلزامية من عندنا: نافذة المتصفح تظهر بلغة المتصفح، فنستبدلها بنص عربي
+function arabicFieldMsg(el) {
+  const v = el && el.validity ? el.validity : null;
+  if (!v) return 'تحقق من هذا الحقل.';
+  if (v.valueMissing) {
+    if (el.type === 'checkbox' || el.type === 'radio') return 'اختر هذا الخيار.';
+    if (el.type === 'file') return 'اختر ملفًا.';
+    if (el.type === 'password') return 'اكتب كلمة المرور.';
+    return 'اكتب هذا الحقل.';
+  }
+  if (v.typeMismatch && el.type === 'email') return 'اكتب بريدًا إلكترونيًا صحيحًا.';
+  if (v.typeMismatch) return 'القيمة غير صحيحة في هذا الحقل.';
+  if (v.rangeUnderflow || v.rangeOverflow || v.stepMismatch) return 'القيمة خارج النطاق المسموح.';
+  if (v.patternMismatch) return 'الصيغة غير صحيحة في هذا الحقل.';
+  if (v.tooShort) return 'النص أقصر من المسموح.';
+  if (v.tooLong) return 'النص أطول من المسموح.';
+  return 'تحقق من هذا الحقل.';
+}
+document.addEventListener('invalid', function (e) {
+  const el = e.target;
+  if (!el || typeof el.setCustomValidity !== 'function') return;
+  el.setCustomValidity(arabicFieldMsg(el));
+}, true);
+document.addEventListener('input', function (e) {
+  const el = e.target;
+  if (el && typeof el.setCustomValidity === 'function' && el.validationMessage) el.setCustomValidity('');
+}, true);
+document.addEventListener('change', function (e) {
+  const el = e.target;
+  if (el && typeof el.setCustomValidity === 'function' && el.validationMessage) el.setCustomValidity('');
+}, true);
 function fbLoginMsg(e) {
   const c = (e && e.code) || '';
+  const m = String((e && (e.message || e.customData)) || '');
+  if (c === 'auth/too-many-requests' || /TOO_MANY_ATTEMPTS|too many requests|quota/i.test(m)) {
+    return 'محاولات دخول كثيرة في وقت قصير. انتظر دقيقة ثم حاول مرة أخرى.';
+  }
   if (c === 'app/lookup') return 'تعذّر الوصول إلى بيانات الدخول الآن. تحقق من الإنترنت ثم حاول مرة أخرى.';
   if (c === 'app/empty') return 'اكتب بيانات الدخول.';
   if (c === 'auth/invalid-credential' || c === 'auth/wrong-password' || c === 'auth/user-not-found' || c === 'auth/invalid-email') {
@@ -5372,8 +5437,9 @@ function fbDoc(c, x) {
   delete d.fbId; delete d.uid; delete d.pass;
   if (c === 'orders') {
     const mu = (db.users || []).find(u => u.id === Number(x.merchantId)) || {};
-    d.merchantName = mu.name || '';
-    d.merchantPhone = mu.phone || '';
+    // من لا يقرأ ملف التاجر (المندوب) لا يكتب اسمه فارغًا فوق الاسم المحفوظ
+    d.merchantName = mu.name || x.merchantName || '';
+    d.merchantPhone = mu.phone || x.merchantPhone || '';
   }
   if (c === 'users') { d.role = x.fbRole || 'warehouse'; delete d.perms; if (x.perms) d.perms = x.perms; }
   // كل الربط برقم السجل (merchantId/courierId) لا بالـ UID، حتى لو أُعيد إنشاء الحساب
@@ -5576,7 +5642,7 @@ async function fbFlush() {
     });
     if (merged.length) { save(); render(); }
     // أي تعديل وصل السيرفر: نحدّث الشاشة من مصدرها بدل انتظار التحديث الدوري
-    if (done.length) fbTouchRefresh();
+    if (done.length) { if (!outboxCount()) { FBX.unsaved = false; } fbTouchRefresh(); }
     if (failed.length) {
       FBX.retryN = Math.min((FBX.retryN || 0) + 1, 6);
       const wait = [2000, 5000, 15000, 30000, 60000, 120000][FBX.retryN - 1];
@@ -5639,10 +5705,19 @@ function afterDelete(op) {
   let row = null;
   try { row = (FBX.snap && FBX.snap.users && FBX.snap.users[key]) ? JSON.parse(FBX.snap.users[key]) : null; } catch (e) { row = null; }
   // مستند الدليل معرّفه رقم المستخدم، ومستند المستخدم معرّفه uid
-  if (row && row.id != null) FBX.db.collection('directory').doc(String(row.id)).delete().catch(function () { });
+  if (row && row.id != null) FBX.db.collection('directory').doc(String(row.id)).delete().catch(function () {
+    syncNote('أُزيل الحساب، لكن صف الدليل لم يُحذف من الخادم. أعد المحاولة أو احذفه من لوحة Firestore.', 0);
+  });
   const rec = FB_DELKEYS[key] || null;
   const keys = (rec && rec.keys) ? rec.keys : (row ? [normIdent(row.phone), normIdent(row.username)].filter(Boolean) : []);
-  keys.forEach(function (k) { if (k) FBX.db.collection('identifiers').doc(k).delete().catch(function () { }); });
+  const fail = [];
+  keys.forEach(function (k) {
+    if (k) FBX.db.collection('identifiers').doc(k).delete().catch(function () { fail.push('معرّف الدخول'); });
+  });
+  // الحساب أُزيل، لكن بقي ما لم يُحذف: يُقال بوضوح بدل الفشل الصامت
+  setTimeout(function () {
+    if (fail.length) syncNote('أُزيل الحساب، لكن ' + fail.join(' و') + ' لم يُحذف من الخادم. أعد المحاولة أو احذفه من لوحة Firestore.', 0);
+  }, 800);
   delete FB_DELKEYS[key];
 }
 // الحذف ليس تعديلًا بين جهازين: لا إشعار تعارض ولا مسودة، ويُعرض ما حدث للفاعل وحده
@@ -5682,8 +5757,8 @@ function refusedDelete(op, err) {
 // سطر السجل والإشعار يُضافان ولا يُعدَّلان: رفضهما ليس تعارضًا مع جهاز آخر
 function refusedAppend(op) {
   const what = op.c === 'notifs' ? 'الإشعار' : 'سطر السجل';
-  syncNote('نُفِّذت العملية، لكن ' + what + ' لم يُحفظ على الخادم. أعد تحميل الصفحة قبل الاعتماد على السجل.', 0);
-  if (typeof uiToast === 'function') uiToast('نُفِّذت العملية، لكن ' + what + ' لم يُحفظ على الخادم.', 'bad');
+  syncNote('لم يُحفظ ' + what + ' على الخادم. راجع الشاشة بعد التحديث، ولا تعتمد على السجل وحده.', 0);
+  if (typeof uiToast === 'function') uiToast('لم يُحفظ ' + what + ' على الخادم.', 'bad');
   return Promise.resolve(true);
 }
 function refusedWrite(op, err, force) {
@@ -5707,6 +5782,8 @@ function refusedWrite(op, err, force) {
       hasDraft = true;
     }
   }
+  // رفض الصلاحية أو الحالة ليس تعارضًا مع جهاز آخر: لا نقول «عُرضت النسخة المحفوظة» ولا ننسبه لجهاز
+  const denied = c.indexOf('permission-denied') >= 0 || c.indexOf('invalid-argument') >= 0;
   const ref = op.c === 'settings' ? FBX.db.doc('settings/main') : FBX.db.collection(op.c).doc(String(op.id));
   return ref.get().then(sn => {
     const server = sn && sn.exists ? (sn.data() || {}) : null;
@@ -5730,9 +5807,14 @@ function refusedWrite(op, err, force) {
       } else if (i >= 0) { db.users.splice(i, 1); delete FBX.snap.users[String(op.id)]; }
     }
     save();
-    notify(['manager', 'staff', 'merchant', 'courier'], 'رُفض حفظ تعديل على ' + label + ' لأن جهازًا آخر عدّله — عُرضت النسخة المحفوظة على السيرفر');
-    syncNote(isOrder ? 'هذه الشحنة تغيّرت على السيرفر، وعُرضت لك حالتها المحفوظة.' + (hasDraft ? ' تعديلك لم يُحفظ، ويمكنك استعادة ما كتبته ومراجعته قبل إعادة الإرسال.' : '')
-      : 'رُفض حفظ تعديل على ' + label + ' لأن جهازًا آخر عدّله، وعُرضت النسخة المحفوظة على السيرفر.', hasDraft ? op.id : 0);
+    if (denied) {
+      notify(['manager', 'staff'], 'لم يُحفظ تعديل على ' + label + ': الخادم رفض الحفظ. لم يتغيّر شيء.');
+      syncNote('لم يُحفظ تعديلك على ' + label + ' لأن الخادم رفض الحفظ (صلاحية أو حالة السجل).' + (hasDraft ? ' ما كتبته محفوظ ويمكنك استعادته بعد المراجعة.' : ''), hasDraft ? op.id : 0);
+    } else {
+      notify(['manager', 'staff', 'merchant', 'courier'], 'رُفض حفظ تعديل على ' + label + ' لأن جهازًا آخر عدّله — عُرضت النسخة المحفوظة على السيرفر');
+      syncNote(isOrder ? 'هذه الشحنة تغيّرت على السيرفر، وعُرضت لك حالتها المحفوظة.' + (hasDraft ? ' تعديلك لم يُحفظ، ويمكنك استعادة ما كتبته ومراجعته قبل إعادة الإرسال.' : '')
+        : 'رُفض حفظ تعديل على ' + label + ' لأن جهازًا آخر عدّله، وعُرضت النسخة المحفوظة على السيرفر.', hasDraft ? op.id : 0);
+    }
     render();
     return true;
   }).catch(() => { syncNote('رُفض حفظ تعديل على ' + label + '، وتعذّر عرض النسخة المحفوظة. أعد تحميل الصفحة.', 0); return true; });
@@ -6136,6 +6218,8 @@ async function fbLoadAll() {
     }, st || {})
   };
   if (!db.branches.length) db.branches = [{ id: 1, name: 'الجيزة', main: true }];
+  if (Array.isArray(db.settings.attemptReasons)) db.settings.attemptReasons = fixReasons(db.settings.attemptReasons);
+  if (Array.isArray(db.settings.returnReasons)) db.settings.returnReasons = fixReasons(db.settings.returnReasons);
   // الأحدث أولًا في السجلات، فلا يتغير ترتيبها بعد التحديث الهادئ
   const byTs = (a, b) => String((b && b.ts) || '').localeCompare(String((a && a.ts) || ''));
   ['pays', 'custodies', 'audit', 'notifs', 'edits', 'pickups'].forEach(c => { if (Array.isArray(db[c])) db[c].sort(byTs); });
@@ -6196,15 +6280,7 @@ async function fbSession(u) {
   FBX.sessionUid = u.uid; FBX.sessionDone = false;
   FBX.user = u;
   fbBusy = true;
-  // SDK Firestore ينزل الآن فقط، بعد أن صار هناك من يدخل
-  try { await fbLoadFirestore(); }
-  catch (e) {
-    fbBusy = false; fbRetry = u; FB_ONLINE = false; me = null;
-    console.warn('firestore sdk', (e && e.message) || e);
-    $('#loginErr').textContent = 'تعذّر تحميل خدمة البيانات. تحقق من الاتصال ثم أعد المحاولة.';
-    render(); return;
-  }
-  // أول رسم فوري من آخر نسخة محفوظة على الجهاز، قبل أي انتظار للشبكة
+  // أول رسم فوري من آخر نسخة محفوظة على الجهاز: قبل SDK وقبل أي انتظار للشبكة
   let lastUid = '';
   try { lastUid = localStorage.getItem('meteors_last_uid') || ''; } catch (e) { lastUid = ''; }
   if (!FBX.painted && db && (db.users || []).length && lastUid === u.uid) {
@@ -6214,9 +6290,22 @@ async function fbSession(u) {
         perms: Array.isArray(cu.perms) ? cu.perms : (FB_PERMS[cu.fbRole || cu.role] || []) });
       FBX.cached = true;
       FBX.painted = true;
+      // آخر شاشة كان عليها الجهاز تعود مع أول رسم، فلا يظهر شيء ثم يُستبدل
+      try {
+        const lv = localStorage.getItem('meteors_view') || '';
+        if (lv && VIEWS_OK.indexOf(lv) >= 0) db.view = lv;
+      } catch (e) { }
       $('#login').hidden = true; $('#app').hidden = false;
       render(); fbSyncChip();
     }
+  }
+  // SDK Firestore ينزل الآن فقط، بعد أن صار هناك من يدخل (ويُنتظر هنا لأن قراءة السجل تحتاجه)
+  try { await fbLoadFirestore(); }
+  catch (e) {
+    fbBusy = false; fbRetry = u; FB_ONLINE = false; me = null;
+    console.warn('firestore sdk', (e && e.message) || e);
+    $('#loginErr').textContent = 'تعذّر تحميل خدمة البيانات. تحقق من الاتصال ثم أعد المحاولة.';
+    render(); return;
   }
   // قراءة سجل المستخدم: خطأ الشبكة يُعاد، ولا يعني أبدًا أن الحساب غير مسجل
   let snap = null, lastErr = null;
@@ -6393,6 +6482,8 @@ function fbStart() {
 }
 
 fbStart();
+// نموذج الدخول يشرح خطأه بنفسه، فلا نافذة من المتصفح بلغة أخرى
+try { $('#fbLogin').setAttribute('novalidate', ''); } catch (e) { }
 $('#fbLogin').addEventListener('submit', e => {
   e.preventDefault();
   const fd = new FormData(e.target);
@@ -6406,9 +6497,13 @@ $('#fbLogin').addEventListener('submit', e => {
     me = u; db.view = ''; clearSearch(); sessionStorage.setItem(SKEY, u.id); render();
     return;
   }
+  // نبدأ تنزيل SDK بالتوازي مع طلب الدخول بدل انتظاره بعده
+  try { if (FBX && !FBX.db) fbLoadFirestore().catch(function () { }); } catch (e) { }
   fbSignIn(ident, pass).catch(err => {
     $('#loginErr').textContent = fbLoginMsg(err);
   });
 });
 if (!FBX) restore();
 render();
+// تنزيل SDK هادئ بعد أول رسم: أول فتح يبقى خفيفًا، ومن يسجّل الدخول يجده جاهزًا
+if (FBX) setTimeout(function () { try { fbLoadFirestore().catch(function () { }); } catch (e) { } }, 1500);

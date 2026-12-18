@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.43';
+const BUILD = '2026-12-15.47';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -78,6 +78,8 @@ function mayAddRole(r) { return addableRoles().indexOf(r) >= 0; }
 // لا أمسّ حسابًا أعلى مني ولا حساب مدير
 function mayTouchUser(u) {
   if (!me || !u) return false;
+  // المالك: أي حساب ما عدا حسابه هو
+  if (iAmOwner()) return !isOwnerUser(u) && u.id !== me.id;
   if (me.role === 'manager') return true;
   if (u.id === me.id) return false;
   if (roleRank(u.role) >= 5) return false;
@@ -112,6 +114,7 @@ function canLock(u) {
   if (!can('users.deactivate')) return false;
   if (isOwnerUser(u)) return false;
   if (u.id === me.id) return false;
+  if (iAmOwner()) return true;
   return roleRank(u.role) < myRank();
 }
 const GOVS = ['القاهرة', 'الجيزة', 'القليوبية', 'الإسكندرية', 'الدقهلية', 'الشرقية', 'المنوفية', 'الغربية', 'كفر الشيخ', 'البحيرة', 'دمياط', 'بورسعيد', 'الإسماعيلية', 'السويس', 'شمال سيناء', 'جنوب سيناء', 'الفيوم', 'بني سويف', 'المنيا', 'أسيوط', 'سوهاج', 'قنا', 'الأقصر', 'أسوان', 'البحر الأحمر', 'الوادي الجديد', 'مطروح'];
@@ -1230,7 +1233,7 @@ function doBackup() {
   logAct('نزّل نسخة احتياطية كاملة — ' + cnt(p.counts.orders, 'شحنة واحدة', 'شحنتان', 'شحنات'));
   render();
 }
-function restoreBackup(text) {
+async function restoreBackup(text) {
   let p = null;
   try { p = JSON.parse(String(text || '').replace(/^\ufeff/, '')); } catch (e) { p = null; }
   if (!p || p.app !== 'meteors-express' || !p.data || !p.data.orders) {
@@ -1238,7 +1241,7 @@ function restoreBackup(text) {
     return;
   }
   const n = Array.isArray(p.data.orders) ? p.data.orders.length : 0;
-  if (!confirm('استعادة نسخة بتاريخ ' + (p.ts || '—') + '؟\n\nالنسخة بها ' + cnt(n, 'شحنة واحدة', 'شحنتان', 'شحنات') + '، وستستبدل كل البيانات الحالية.\n\nلو البيانات الحالية مهمة، نزّل نسخة منها أولًا.')) return;
+  if (!(await uiConfirm('استعادة نسخة بتاريخ ' + (p.ts || '—') + '؟\n\nالنسخة بها ' + cnt(n, 'شحنة واحدة', 'شحنتان', 'شحنات') + '، وستستبدل كل البيانات الحالية.\n\nلو البيانات الحالية مهمة، نزّل نسخة منها أولًا.'))) return;
   BACKUP_COLLS.forEach(k => {
     const v = p.data[k];
     if (v === undefined || v === null) return;
@@ -3412,7 +3415,7 @@ function page() {
 
 function openOrder(id) { db.orderId = id; db.view = 'order'; render(); }
 
-document.addEventListener('click', e => {
+document.addEventListener('click', async e => {
   let t;
   if (t = e.target.closest('#navToggle')) {
     navOpen = !navOpen;
@@ -3568,7 +3571,7 @@ document.addEventListener('click', e => {
     if (v === undefined) return;
     if (l.length <= 1) { alert('يجب الإبقاء على سبب واحد على الأقل.'); return; }
     const used = db.orders.filter(x => (x.attempts || []).some(a => a.reason === v)).length;
-    if (!confirm('تحذف سبب «' + v + '»؟' + (used ? ' مستخدم في ' + cnt(used, 'طلب واحد', 'طلبين', 'طلبات') + '، والسبب سيبقى محفوظًا فيها.' : ''))) return;
+    if (!(await uiConfirm('تحذف سبب «' + v + '»؟' + (used ? ' مستخدم في ' + cnt(used, 'طلب واحد', 'طلبين', 'طلبات') + '، والسبب سيبقى محفوظًا فيها.' : '')))) return;
     db.settings.attemptReasons = l.filter((x, k) => k !== i);
     logAct('حذف سبب محاولة تسليم: ' + v);
     render(); return;
@@ -3592,7 +3595,7 @@ document.addEventListener('click', e => {
     if (v === undefined) return;
     if (l.length <= 1) { alert('يجب الإبقاء على سبب واحد على الأقل.'); return; }
     const used = db.orders.filter(x => x.reason === v).length;
-    if (!confirm('تحذف سبب «' + v + '»؟' + (used ? ' مستخدم في ' + cnt(used, 'طلب واحد', 'طلبين', 'طلبات') + '، والسبب سيبقى محفوظًا فيها.' : ''))) return;
+    if (!(await uiConfirm('تحذف سبب «' + v + '»؟' + (used ? ' مستخدم في ' + cnt(used, 'طلب واحد', 'طلبين', 'طلبات') + '، والسبب سيبقى محفوظًا فيها.' : '')))) return;
     db.settings.returnReasons = l.filter((x, k) => k !== i);
     logAct('حذف سبب مرتجع: ' + v);
     render(); return;
@@ -3604,7 +3607,7 @@ document.addEventListener('click', e => {
     if (!u) return;
     if (isOwnerUser(u)) { alert('لا يمكن إيقاف حساب المالك أو تفعيله.'); return; }
     if (u.id === me.id) { alert('لا يمكنك إيقاف حسابك أنت.'); return; }
-    if (roleRank(u.role) >= myRank()) { alert('لا يمكنك إيقاف أو تفعيل حساب في مستواك أو أعلى منك.'); return; }
+    if (!iAmOwner() && roleRank(u.role) >= myRank()) { alert('لا يمكنك إيقاف أو تفعيل حساب في مستواك أو أعلى منك.'); return; }
     u.on = !u.on;
     logAct((u.on ? 'فتح حساب ' : 'قفل حساب ') + u.name);
     render(); return;
@@ -3636,7 +3639,7 @@ document.addEventListener('click', e => {
     const u = db.users.find(v => v.id == t.dataset.deluser);
     if (!u) return;
     if (u.id === me.id) { alert('لا يمكنك حذف حسابك أنت.'); return; }
-    if (u.fbRole === 'owner' || u.role === 'manager') { alert('لا يمكنك حذف حساب المالك أو المدير.'); return; }
+    if (u.fbRole === 'owner') { alert('لا يمكنك حذف حساب المالك.'); return; }
     // لا يُحذف حساب له أثر مالي أو شحنات: الإيقاف هو الصح
     const links = [];
     if (db.orders.some(x => x.merchantId === u.id)) links.push('شحنات مسجلة باسمه');
@@ -3650,7 +3653,7 @@ document.addEventListener('click', e => {
       return;
     }
     const label = FB_ROLE_LABEL[u.fbRole] || ROLE[u.role] || '';
-    if (!confirm('تحذف حساب «' + u.name + '» (' + label + ') نهائيًا؟\n\nيُزال من قائمة المستخدمين ومن دليل الأسماء، ويُزال معه معرّف الدخول (الهاتف/اسم المستخدم) فلا يستطيع الدخول بالرقم.\n\nحساب Firebase نفسه لا يمكن حذفه من المتصفح؛ وإن حاول الدخول بحساب قديم توقف عند التحقق من الجلسة برسالة «هذا الحساب غير مسجل في الشركة».\n\nلا توجد شحنات ولا مبالغ ولا عهود مرتبطة به.')) return;
+    if (!(await uiConfirm('تحذف حساب «' + u.name + '» (' + label + ') نهائيًا؟\n\nيُزال من قائمة المستخدمين ومن دليل الأسماء، ويُزال معه معرّف الدخول (الهاتف/اسم المستخدم) فلا يستطيع الدخول بالرقم.\n\nحساب Firebase نفسه لا يمكن حذفه من المتصفح؛ وإن حاول الدخول بحساب قديم توقف عند التحقق من الجلسة برسالة «هذا الحساب غير مسجل في الشركة».\n\nلا توجد شحنات ولا مبالغ ولا عهود مرتبطة به.'))) return;
     const uKeys = [];
     if (u.phone) uKeys.push(normIdent(u.phone));
     if (u.username) uKeys.push(normIdent(u.username));
@@ -3668,7 +3671,7 @@ document.addEventListener('click', e => {
     if (!can('orders.assign')) return;
     const p = db.pickups.find(v => v.id == t.dataset.pcancel);
     if (!p || (p.status || 'new') === 'done' || p.status === 'canceled') return;
-    if (!confirm('إلغاء طلب الاستلام من ' + userName(p.merchantId) + '؟\n\nسيظل في السجل بحالة «ملغي»، ويُبلَّغ التاجر.')) return;
+    if (!(await uiConfirm('إلغاء طلب الاستلام من ' + userName(p.merchantId) + '؟\n\nسيظل في السجل بحالة «ملغي»، ويُبلَّغ التاجر.'))) return;
     p.status = 'canceled'; p.canceled = { ts: now(), by: me.name };
     logAct('ألغى طلب استلام ' + userName(p.merchantId));
     notify(['merchant'], 'أُلغي طلب الاستلام الخاص بك', [p.merchantId]);
@@ -3757,7 +3760,7 @@ document.addEventListener('click', e => {
     document.querySelectorAll('[data-pick]:checked').forEach(el => ids.push(Number(el.dataset.pick)));
     const list = ids.map(id => db.orders.find(x => x.id === id)).filter(x => x && x.state === 'مرفوع');
     if (!list.length) { alert('حدّد شحنة واحدة على الأقل من الشحنات في انتظار الاستلام.'); return; }
-    if (!confirm('تستلم ' + cnt(list.length, 'شحنة واحدة', 'شحنتين', 'شحنات') + ' في المخزن؟')) return;
+    if (!(await uiConfirm('تستلم ' + cnt(list.length, 'شحنة واحدة', 'شحنتين', 'شحنات') + ' في المخزن؟'))) return;
     list.forEach(x => {
       x.state = 'في المخزن';
       x.hist.push({ ts: now(), by: me.name, text: 'استلام دفعة — استلمها المخزن' });
@@ -3778,7 +3781,7 @@ document.addEventListener('click', e => {
     const list = ids.map(id => db.orders.find(x => x.id === id)).filter(x => x && x.state === 'في المخزن');
     if (!list.length) { alert('حدّد شحنة واحدة على الأقل من شحنات المستودع.'); return; }
     const openNow = db.orders.filter(x => x.courierId === cid && (x.state === 'قيد التوصيل' || x.state === 'قيد المرتجع')).length;
-    if (!confirm('تسلّم ' + cnt(list.length, 'شحنة واحدة', 'شحنتين', 'شحنات') + ' لـ ' + cu.name + '؟ معه الآن ' + openNow + ' مفتوحة.')) return;
+    if (!(await uiConfirm('تسلّم ' + cnt(list.length, 'شحنة واحدة', 'شحنتين', 'شحنات') + ' لـ ' + cu.name + '؟ معه الآن ' + openNow + ' مفتوحة.'))) return;
     list.forEach(x => {
       x.courierId = cid; x.state = 'قيد التوصيل';
       x.hist.push({ ts: now(), by: me.name, text: 'سُلّمت للمندوب ' + cu.name });
@@ -3796,7 +3799,7 @@ document.addEventListener('click', e => {
     const x = db.orders.find(v => v.id === pe.orderId);
     if (!x) { alert('الطلب غير موجود.'); return; }
     if (!NEXT[x.state].length) { alert('الطلب ' + code(x) + ' مغلق (' + x.state + ')، ولا يمكن تعديله. ارفض الطلب وأبلغ التاجر بالسبب.'); return; }
-    if (!confirm('تنفّذ طلب تعديل ' + code(x) + '؟\n' + pe.fields.map(editLine).join('\n'))) return;
+    if (!(await uiConfirm('تنفّذ طلب تعديل ' + code(x) + '؟\n' + pe.fields.map(editLine).join('\n')))) return;
     pe.fields.forEach(f => {
       if (f.key === 'cod' || f.key === 'fee') x[f.key] = Number(f.to) || 0;
       else if (f.key === 'desc') x.desc = String(f.to);
@@ -3868,7 +3871,7 @@ document.addEventListener('click', e => {
       (taken ? ' (استلم المندوب عمولته)' : ' (العمولة تبقى مستحقة للمندوب)') + '\n\nطريقة الاستلام: ' + method;
     if (inTransit) msg += '\n\nتنبيه: في الطريق الآن ' + cnt(inTransit, 'شحنة واحدة', 'شحنتان', 'شحنات') + '، وتبقى حالتها «قيد التوصيل» حتى تستلم العهدة في المخزن.';
     if (inReturn) msg += '\nتنبيه: مرتجعة في الطريق إلى المخزن ' + cnt(inReturn, 'شحنة واحدة', 'شحنتان', 'شحنات') + '، وتُسجَّل في مخزن المرتجعات عند استلام العهدة.';
-    if (!confirm(msg)) return;
+    if (!(await uiConfirm(msg))) return;
     const prev = list.map(x => ({ id: x.id, holder: x.holder || 0, comm: x.comm || 0, commTaken: x.commTaken || 0 }));
     claimOrders(list.map(x => x.id),
       cur => (openFor(cid, cur) ? null : 'custody'),
@@ -3909,7 +3912,7 @@ document.addEventListener('click', e => {
     const open = (db.commLedger || []).filter(e => e.courierId === cid && !e.settled);
     if (!open.length) return;
     const sum = open.reduce((a, e) => a + (e.amount || 0), 0);
-    if (!confirm('تصرف عمولة ' + money(sum) + ' لـ ' + userName(cid) + '؟')) return;
+    if (!(await uiConfirm('تصرف عمولة ' + money(sum) + ' لـ ' + userName(cid) + '؟'))) return;
     db.custodies = db.custodies || [];
     const cmMethod = methodOf(document.querySelector('[data-cmethod="' + cid + '"]'));
     const commRec = { id: uid(), ts: now(), type: 'commission', from: cid, to: me.id, by: me.name, orders: 0, cash: sum, commission: sum, net: 0, taken: 1, method: cmMethod };
@@ -3926,7 +3929,7 @@ document.addEventListener('click', e => {
     const list = db.orders.filter(x => x.holder === uid2);
     if (!list.length) return;
     const cash = cashOf(list);
-    if (!confirm('تستلم عهدة ' + userName(uid2) + '؟ ' + cnt(list.length, 'شحنة واحدة', 'شحنتين', 'شحنات') + '، ' + money(cash) + ' تحصيل.')) return;
+    if (!(await uiConfirm('تستلم عهدة ' + userName(uid2) + '؟ ' + cnt(list.length, 'شحنة واحدة', 'شحنتين', 'شحنات') + '، ' + money(cash) + ' تحصيل.'))) return;
     list.forEach(x => {
       x.holder = 0;
       if (x.state === 'تم التسليم' && !x.cash) { x.cash = 1; x.hist.push({ ts: now(), by: me.name, text: 'تم استلام التحصيل ' + money(collOf(x)) + ' من عهدة ' + userName(uid2) }); }
@@ -3990,7 +3993,7 @@ document.addEventListener('click', e => {
     if (!can('prices.manage')) return;
     const id = Number(t.dataset.dellist);
     const l = db.priceLists.find(v => v.id === id);
-    if (!l || !confirm('تحذف قائمة ' + l.name + '؟ التجار المرتبطون بها سيبقون بدون قائمة.')) return;
+    if (!l || !await uiConfirm('تحذف قائمة ' + l.name + '؟ التجار المرتبطون بها سيبقون بدون قائمة.')) return;
     logAct('حذف قائمة أسعار ' + l.name);
     db.priceLists = db.priceLists.filter(v => v.id !== id);
     db.users.forEach(u => { if (u.priceList === id) u.priceList = 0; });
@@ -4037,7 +4040,7 @@ document.addEventListener('click', e => {
     const x = db.orders.find(v => v.id == t.dataset.delhist);
     if (!x || !x.hist.length) return;
     const last = x.hist[x.hist.length - 1];
-    if (!confirm('تحذف آخر حركة في ' + code(x) + '؟\n\n«' + last.text + '»\n\nحالة الطلب نفسها لن تتغير، لكن تاريخ آخر حركة سيتغير.')) return;
+    if (!(await uiConfirm('تحذف آخر حركة في ' + code(x) + '؟\n\n«' + last.text + '»\n\nحالة الطلب نفسها لن تتغير، لكن تاريخ آخر حركة سيتغير.'))) return;
     x.hist.pop(); logAct('حذف حركة من ' + code(x) + ': ' + last.text); render(); return;
   }
   if (t = e.target.closest('[data-lostopen]')) {
@@ -4056,9 +4059,9 @@ document.addEventListener('click', e => {
       return;
     }
     const hasMoney = false;
-    if (!confirm('تحذف الطلب ' + code(x) + ' نهائيًا؟' +
+    if (!(await uiConfirm('تحذف الطلب ' + code(x) + ' نهائيًا؟' +
       (hasMoney ? '\n\nهذا الطلب به تحصيل ' + money(collOf(x)) + (x.paid ? ' ودُفع للتاجر' : '') +
-        ' — إذا حذفته فسيخرج من كل الحسابات والكشوف، ولا يمكن التراجع.' : ''))) return;
+        ' — إذا حذفته فسيخرج من كل الحسابات والكشوف، ولا يمكن التراجع.' : '')))) return;
     logAct('حذف الطلب ' + code(x) + (hasMoney ? ' — كان به تحصيل ' + money(collOf(x)) : ''));
     db.orders = db.orders.filter(v => v.id != x.id);
     db.view = 'ship'; render(); return;
@@ -4096,7 +4099,7 @@ document.addEventListener('click', e => {
     const orders = db.orders.filter(x => (rec.orders || []).indexOf(x.id) >= 0 && x.paid);
     if (!orders.length) { alert('لا توجد شحنات مدفوعة في هذه الدفعة؛ ربما تراجع عنها أحد من قبل.'); return; }
     const total = orders.reduce((a, x) => a + payNet(x), 0);
-    if (!confirm('تراجع عن دفع ' + money(total) + ' لـ ' + userName(rec.merchantId) + '؟ ستعود الشحنات مستحقة، ويبقى أثر الدفعة في السجل.')) return;
+    if (!(await uiConfirm('تراجع عن دفع ' + money(total) + ' لـ ' + userName(rec.merchantId) + '؟ ستعود الشحنات مستحقة، ويبقى أثر الدفعة في السجل.'))) return;
     orders.forEach(x => {
       x.paid = 0;
       x.hist.push({ ts: now(), by: me.name, text: 'تراجع عن دفع مستحقات التاجر ' + money(payNet(x)) });
@@ -4117,7 +4120,7 @@ document.addEventListener('click', e => {
     const rows = (db.commLedger || []).filter(e => e.payId === rec.id && e.settled && !e.void);
     if (!rows.length) { alert('لا توجد عمولات مرتبطة بهذه الحركة.'); return; }
     const sum = rows.reduce((a, e) => a + (e.amount || 0), 0);
-    if (!confirm('تراجع عن صرف عمولة ' + money(sum) + ' لـ ' + userName(rec.from) + '؟ ستعود مستحقة له.')) return;
+    if (!(await uiConfirm('تراجع عن صرف عمولة ' + money(sum) + ' لـ ' + userName(rec.from) + '؟ ستعود مستحقة له.'))) return;
     rows.forEach(e => { e.void = 1; });
     rec.reversed = 1; rec.revTs = now(); rec.revBy = me.name;
     db.custodies.unshift({ id: uid(), ts: now(), type: 'commission-rev', of: rec.id, from: rec.from, to: me.id, by: me.name, orders: 0, cash: sum, commission: sum, net: 0, taken: 1 });
@@ -4137,7 +4140,7 @@ document.addEventListener('click', e => {
     if ((db.commLedger || []).some(e => e.custodyId === rec.id && e.settled && !e.void)) {
       alert('عمولة هذه العهدة صُرفت بالفعل. تراجع عن صرف العمولة أولًا ثم تراجع عن الإقفال.'); return;
     }
-    if (!confirm('تراجع عن إقفال عهدة ' + userName(rec.from) + ' (' + cnt(orders.length, 'شحنة واحدة', 'شحنتان', 'شحنات') + ')؟ ستعود الشحنات في عهدته.')) return;
+    if (!(await uiConfirm('تراجع عن إقفال عهدة ' + userName(rec.from) + ' (' + cnt(orders.length, 'شحنة واحدة', 'شحنتان', 'شحنات') + ')؟ ستعود الشحنات في عهدته.'))) return;
     const prev = {};
     (rec.prev || []).forEach(pp => { prev[pp.id] = pp; });
     orders.forEach(x => {
@@ -4173,7 +4176,7 @@ document.addEventListener('click', e => {
     const cid = Number(sel && sel.value);
     const cu = db.users.find(u => u.id === cid);
     if (!cu) { alert('اختر المندوب الذي سيوصّل المرتجع إلى التاجر.'); return; }
-    if (!confirm('تسليم المرتجع ' + code(x) + ' إلى ' + cu.name + ' ليوصّله إلى ' + userName(x.merchantId) + '؟')) return;
+    if (!(await uiConfirm('تسليم المرتجع ' + code(x) + ' إلى ' + cu.name + ' ليوصّله إلى ' + userName(x.merchantId) + '؟'))) return;
     x.retCourier = cid;
     x.hist.push({ ts: now(), by: me.name, text: 'المرتجع أُسند إلى ' + cu.name + ' لتسليمه للتاجر' });
     logAct('أسند مرتجعًا ' + code(x) + ' إلى ' + cu.name + ' للتسليم للتاجر');
@@ -4185,7 +4188,7 @@ document.addEventListener('click', e => {
     const x = db.orders.find(v => v.id == t.dataset.retcancel);
     if (!x || !x.retCourier || x.toMerchant) return;
     const cu = userName(x.retCourier);
-    if (!confirm('إلغاء إسناد المرتجع ' + code(x) + ' إلى ' + cu + '؟')) return;
+    if (!(await uiConfirm('إلغاء إسناد المرتجع ' + code(x) + ' إلى ' + cu + '؟'))) return;
     x.hist.push({ ts: now(), by: me.name, text: 'أُلغي إسناد المرتجع إلى ' + cu });
     x.retCourier = 0;
     logAct('ألغى إسناد مرتجع ' + code(x) + ' إلى ' + cu);
@@ -4195,7 +4198,7 @@ document.addEventListener('click', e => {
     if (me.role !== 'courier') return;
     const x = db.orders.find(v => v.id == t.dataset.rettomerchant);
     if (!x || x.retCourier !== me.id || x.toMerchant) return;
-    if (!confirm('تأكيد تسليم المرتجع ' + code(x) + ' إلى ' + userName(x.merchantId) + '؟')) return;
+    if (!(await uiConfirm('تأكيد تسليم المرتجع ' + code(x) + ' إلى ' + userName(x.merchantId) + '؟'))) return;
     x.toMerchant = 1; x.retCourier = 0;
     x.hist.push({ ts: now(), by: me.name, text: 'المرتجع سُلّم للتاجر' });
     logAct('سلّم مرتجعًا ' + code(x) + ' للتاجر ' + userName(x.merchantId));
@@ -4247,7 +4250,7 @@ document.addEventListener('click', e => {
     if (!can('money.recon')) return;
     const rec = (db.custodies || []).find(v => String(v.id) === String(t.dataset.revday));
     if (!rec || rec.reversed) return;
-    if (!confirm('تراجع عن إقفال يوم ' + rec.date + '؟\n\nالإقفال يبقى في السجل، ويُسجَّل التراجع كحركة منفصلة، ثم تصبح حركات اليوم ممكنة مرة أخرى.')) return;
+    if (!(await uiConfirm('تراجع عن إقفال يوم ' + rec.date + '؟\n\nالإقفال يبقى في السجل، ويُسجَّل التراجع كحركة منفصلة، ثم تصبح حركات اليوم ممكنة مرة أخرى.'))) return;
     rec.reversed = 1; rec.revTs = now();
     db.custodies.unshift({ id: uid(), ts: now(), type: 'dayclose-rev', date: rec.date, cash: rec.cash, of: rec.id, by: me.name });
     logAct('تراجع عن إقفال يوم ' + rec.date);
@@ -4273,7 +4276,7 @@ document.addEventListener('click', e => {
     if (!mu || !list.length) { alert('لا توجد مستحقات جاهزة للدفع لهذا التاجر.'); return; }
     const total = list.reduce((a, x) => a + payNet(x), 0);
     const pmB = payMethod();
-    if (!confirm('تدفع لـ ' + mu.name + ' ' + money(total) + ' عن ' + cntOb(list.length, 'طلب واحد', 'طلبين', 'طلبات', 'طلبًا') + '؟\n\nطريقة الدفع: ' + pmB)) return;
+    if (!(await uiConfirm('تدفع لـ ' + mu.name + ' ' + money(total) + ' عن ' + cntOb(list.length, 'طلب واحد', 'طلبين', 'طلبات', 'طلبًا') + '؟\n\nطريقة الدفع: ' + pmB))) return;
     const ids = list.map(x => x.id);
     claimOrders(ids, cur => (cur.paid ? 'paid' : (dueOrder(cur) ? null : 'state')),
       cur => ({ paid: 1, hist: (cur.hist || []).concat([{ ts: now(), by: me.name, text: 'تم دفع مستحقات التاجر ' + money(payNet(cur)) + ' (تسوية)' }]) }), 'pay', topPayNo(),
@@ -4460,7 +4463,7 @@ document.addEventListener('click', e => {
     const sel = document.querySelector('#retSel') || document.querySelector('[data-retcard="' + x.id + '"]');
     const r = String((sel && sel.value) || retReasons()[0] || '').trim();
     if (!r) { alert('اختر سبب الإرجاع أولًا.'); return; }
-    if (!confirm('إرجاع الشحنة ' + code(x) + ' بسبب «' + r + '»؟')) return;
+    if (!(await uiConfirm('إرجاع الشحنة ' + code(x) + ' بسبب «' + r + '»؟'))) return;
     x.state = 'قيد المرتجع'; x.reason = r; x.hist.push({ ts: now(), by: me.name, text: 'مرتجع: ' + r });
     logAct('أعاد الطلب ' + code(x) + ': ' + r);
     notify(['manager', 'staff', 'merchant'], 'المندوب أعاد الطلب ' + code(x) + ' — ' + r, [x.merchantId]);
@@ -4468,7 +4471,7 @@ document.addEventListener('click', e => {
   }
 });
 
-document.addEventListener('submit', e => {
+document.addEventListener('submit', async e => {
   if (e.target.id === 'f') {
     e.preventDefault();
     if (!can('orders.create')) { alert('غير مسموح لك برفع طلب جديد. تواصل مع الشركة.'); return; }
@@ -4590,7 +4593,7 @@ document.addEventListener('submit', e => {
     const reason = String(f.get('lreason') || '').trim();
     if (!reason) { alert('اكتب سبب الفقد.'); return; }
     const amount = Math.max(0, Number(f.get('lamount')) || 0);
-    if (!confirm('تسجيل الشحنة ' + code(x) + ' مفقودة؟' + (amount > 0 ? '\n\nتعويض التاجر: ' + money(amount) : '\n\nبدون تعويض للتاجر.'))) return;
+    if (!(await uiConfirm('تسجيل الشحنة ' + code(x) + ' مفقودة؟' + (amount > 0 ? '\n\nتعويض التاجر: ' + money(amount) : '\n\nبدون تعويض للتاجر.')))) return;
     x.state = 'فقدت';
     x.lost = { ts: now(), by: me.name, reason: reason, amount: amount, paid: 0 };
     x.hist.push({ ts: now(), by: me.name, text: 'فقدت: ' + reason + (amount > 0 ? ' · تعويض التاجر ' + money(amount) : '') });
@@ -4610,8 +4613,8 @@ document.addEventListener('submit', e => {
     const note = String(f.get('rnote') || '').trim();
     const missing = list.length - got;
     if (missing > 0 && !note) { alert('اكتب ملاحظة توضح سبب نقص ' + cnt(missing, 'شحنة واحدة', 'شحنتين', 'شحنات') + '.'); return; }
-    if (!confirm('تأكيد استلام ' + got + ' من ' + cnt(list.length, 'شحنة واحدة', 'شحنتين', 'شحنات') + ' في فرع ' + brName(b) + '؟' +
-      (missing > 0 ? '\n\nناقص ' + cnt(missing, 'شحنة واحدة', 'شحنتان', 'شحنات') + ' تبقى «في الطريق» حتى تصل.' : ''))) return;
+    if (!(await uiConfirm('تأكيد استلام ' + got + ' من ' + cnt(list.length, 'شحنة واحدة', 'شحنتين', 'شحنات') + ' في فرع ' + brName(b) + '؟' +
+      (missing > 0 ? '\n\nناقص ' + cnt(missing, 'شحنة واحدة', 'شحنتان', 'شحنات') + ' تبقى «في الطريق» حتى تصل.' : '')))) return;
     const arrived = list.slice(0, got), left = list.slice(got);
     arrived.forEach(x => {
       x.branchId = b; x.moveTo = 0;
@@ -4636,8 +4639,8 @@ document.addEventListener('submit', e => {
     const d = dayStats(date);
     const diff = counted - d.expected;
     const note = String(f.get('dnote') || '').trim();
-    if (!confirm('إقفال يوم ' + date + '؟\n\nالمتوقع في الدرج ' + money(d.expected) + ' · المعدود ' + money(counted) +
-      ' · الفرق ' + money(diff) + '\n\nبعد الإقفال لا تتغير مبالغ هذا اليوم، وأي حركة مالية عليه تُرفض.')) return;
+    if (!(await uiConfirm('إقفال يوم ' + date + '؟\n\nالمتوقع في الدرج ' + money(d.expected) + ' · المعدود ' + money(counted) +
+      ' · الفرق ' + money(diff) + '\n\nبعد الإقفال لا تتغير مبالغ هذا اليوم، وأي حركة مالية عليه تُرفض.'))) return;
     db.custodies = db.custodies || [];
     db.custodies.unshift({ id: uid(), ts: now(), type: 'dayclose', date: date, cash: counted, expected: d.expected,
       diff: diff, received: d.received, paid: d.paidM, paidCash: d.paidCash, commission: d.comm, orders: d.delivered, methodTotals: d.bm,
@@ -4659,9 +4662,9 @@ document.addEventListener('submit', e => {
     const note = String(f.get('dnote') || '').trim();
     const short = (x.cod || 0) - amt;
     if (short > 0 && !note) { alert('اكتب سبب نقص التحصيل (' + money(short) + ').'); return; }
-    if (!confirm(short > 0
+    if (!(await uiConfirm(short > 0
       ? 'تسجيل التسليم ' + code(x) + ' بمبلغ ' + money(amt) + ' من ' + money(x.cod) + '؟\n\nنقص التحصيل ' + money(short) + ' يظهر على الشحنة وعلى كشف التاجر.'
-      : 'تأكيد التسليم: ' + code(x) + ' — ' + x.cust.name + '\n\nاستلمت من العميل ' + money(amt) + '؟')) return;
+      : 'تأكيد التسليم: ' + code(x) + ' — ' + x.cust.name + '\n\nاستلمت من العميل ' + money(amt) + '؟'))) return;
     x.state = 'تم التسليم'; x.collected = amt;
     if (short > 0) x.shortNote = note;
     x.hist.push({ ts: now(), by: me.name, text: 'تم التسليم والتحصيل ' + money(amt) + (short > 0 ? ' — نقص ' + money(short) + ': ' + note : '') });
@@ -5191,6 +5194,18 @@ let FBX = (function () {
   } catch (e) { return null; }
 })();
 // تحميل SDK Firestore عند الحاجة فقط (بعد الدخول أو عند وجود جلسة سابقة)
+// كل تنبيه يظهر داخل الشاشة؛ نافذة المتصفح لا تُستخدم إلا في الاختبارات
+const FB_NATIVE_ALERT = (typeof window !== 'undefined' && window.alert) ? window.alert.bind(window) : function () { };
+const FB_NATIVE_CONFIRM = (typeof window !== 'undefined' && window.confirm) ? window.confirm.bind(window) : function () { return true; };
+if (typeof window !== 'undefined') {
+  window.__nativeConfirm = FB_NATIVE_CONFIRM;
+  window.alert = function (m) {
+    if (window.__test_mode) { FB_NATIVE_ALERT(m); return; }
+    if (typeof uiToast !== 'function') return;
+    // رسائل النجاح تبدأ بـ«تم» — لون أخضر، وغيرها أحمر
+    uiToast(m, /^تم|^حُفظ|^حُدِّث/.test(String(m || '').trim()) ? 'ok' : 'bad');
+  };
+}
 const FB_FIRESTORE_SRC = 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore-compat.js';
 function fbLoadFirestore() {
   if (!FBX) return Promise.resolve(null);
@@ -5659,7 +5674,7 @@ async function resetRun(word) {
   if (me.fbRole !== 'owner') { alert('هذا الحساب لا يملك صلاحية التصفير. التصفير للمالك وحده.'); return; }
   if (String(word || '').trim() !== 'تصفير') { alert('اكتب كلمة «تصفير» كما هي للتأكيد.'); return; }
   if (!FB_ONLINE || !FBX) { alert('التصفير يحتاج اتصالًا بالإنترنت.'); return; }
-  if (!confirm('سيُحذف نهائيًا: الشحنات، العهود وإقفال الأيام، إيصالات الدفع، سجل الحركات، الإشعارات.\n\nويبقى: المستخدمون والإعدادات والأسعار والفروع والدليل.\n\nهل تريد المتابعة؟')) return;
+  if (!(await uiConfirm('سيُحذف نهائيًا: الشحنات، العهود وإقفال الأيام، إيصالات الدفع، سجل الحركات، الإشعارات.\n\nويبقى: المستخدمون والإعدادات والأسعار والفروع والدليل.\n\nهل تريد المتابعة؟'))) return;
   db.resetFail = ''; db.resetDone = ''; db.resetCount = null; db.resetProgress = 'جارٍ البدء…'; render();
   const done = [];
   const progress = t => { db.resetProgress = t; if (db.view === 'settings') render(); };
@@ -5729,6 +5744,55 @@ function fbTouchRefresh() {
     if (a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) return;
     softRefresh();
   }, 600);
+}
+// ===== رسائل داخل الشاشة بدل نوافذ المتصفح =====
+function uiToast(text, kind) {
+  let box = document.getElementById('toastBox');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'toastBox';
+    box.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:80;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;max-width:min(92vw,560px)';
+    document.body.appendChild(box);
+  }
+  const t = document.createElement('div');
+  t.textContent = String(text || '');
+  t.style.cssText = 'background:' + (kind === 'bad' ? '#7a1d1d' : kind === 'ok' ? '#1c5c3a' : '#0E2233') + ';color:#fff;padding:11px 16px;border-radius:10px;' +
+    'font-size:14px;line-height:1.6;box-shadow:0 6px 20px #0006;white-space:pre-line;text-align:right;direction:rtl;pointer-events:auto;' +
+    'max-width:100%;opacity:0;transition:opacity .18s';
+  box.appendChild(t);
+  requestAnimationFrame(() => { t.style.opacity = '1'; });
+  setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 250); }, 5000);
+}
+// تأكيد داخل الشاشة: يرجع وعدًا، ولا يفتح نافذة المتصفح
+function uiConfirm(text, danger) {
+  if (window.__test_mode && window.__nativeConfirm) return Promise.resolve(window.__nativeConfirm(String(text || '')));
+  // كل تأكيد على حذف أو تصفير أو تراجع يُعرض بزر أحمر
+  if (danger === undefined) danger = /حذف|تحذف|تصفير|تراجع|إلغاء إسناد|مسح/.test(String(text || ''));
+  return new Promise(function (resolve) {
+    const back = document.createElement('div');
+    back.style.cssText = 'position:fixed;inset:0;background:#0008;z-index:90;display:flex;align-items:center;justify-content:center;padding:18px';
+    const box = document.createElement('div');
+    box.style.cssText = 'background:#12293d;color:#fff;border-radius:14px;padding:18px;max-width:min(92vw,520px);width:100%;box-shadow:0 12px 40px #0008';
+    const msg = document.createElement('div');
+    msg.textContent = String(text || '');
+    msg.style.cssText = 'font-size:15px;line-height:1.8;white-space:pre-line;margin-bottom:14px';
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:10px;justify-content:flex-start';
+    const yes = document.createElement('button');
+    yes.textContent = 'تأكيد';
+    yes.style.cssText = 'background:' + (danger ? '#7a1d1d' : '#1f6feb') + ';color:#fff;border:0;border-radius:9px;padding:10px 20px;font:inherit;cursor:pointer';
+    const no = document.createElement('button');
+    no.textContent = 'إلغاء';
+    no.style.cssText = 'background:transparent;color:#fff;border:1px solid #ffffff55;border-radius:9px;padding:10px 20px;font:inherit;cursor:pointer';
+    const done = v => { back.remove(); resolve(v); };
+    yes.onclick = () => done(true);
+    no.onclick = () => done(false);
+    back.onclick = ev => { if (ev.target === back) done(false); };
+    row.appendChild(yes); row.appendChild(no);
+    box.appendChild(msg); box.appendChild(row); back.appendChild(box);
+    document.body.appendChild(back);
+    no.focus();
+  });
 }
 // أرقام محفوظة: تُعلَّم بوضوح حتى لا تبدو حديثة
 function cacheNote() {

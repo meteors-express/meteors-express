@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.47';
+const BUILD = '2026-12-15.48';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -3661,8 +3661,9 @@ document.addEventListener('click', async e => {
     if (db.dir) delete db.dir[String(u.id)];
     logAct('حذف حساب ' + u.name + (label ? ' (' + label + ')' : ''));
     render();
-    if (FB_ONLINE && FBX && uKeys.length) {
-      uKeys.forEach(k => { if (k) FBX.db.collection('identifiers').doc(k).delete().catch(() => { }); });
+    if (FB_ONLINE && FBX) {
+      // صفوف الحساب التابعة تُحذف بعد نجاح حذف مستنده، لا قبله
+      FB_DELKEYS[String(u.uid)] = { keys: uKeys };
     }
     return;
   }
@@ -5304,20 +5305,37 @@ async function fbSignIn(ident, pass) {
   if (!raw) throw { code: 'app/empty' };
   let email = raw;
   if (raw.indexOf('@') < 0) {
+    // الرقم أو اسم المستخدم يُترجم إلى بريد الدخول من معرّفات الدخول،
+    // وقراءتها تحتاج Firestore، وهو لا ينزل إلا عند الحاجة
+    if (!FBX || !FBX.auth) throw { code: 'app/lookup' };
+    try { await fbLoadFirestore(); } catch (e) { throw { code: 'app/lookup' }; }
+    if (!FBX.db) throw { code: 'app/lookup' };
     const key = normIdent(raw);
+    if (!key) throw { code: 'auth/invalid-credential' };
     // توافق مع الحسابات القديمة التي حُفظ معرّفها بالصيغة الدولية قبل توحيد الشكل
     const keys = [key];
     if (/^0[0-9]{10}$/.test(key)) keys.push('2' + key);
     let d = null;
     for (let i = 0; i < keys.length; i++) {
-      d = await FBX.db.collection('identifiers').doc(keys[i]).get();
-      if (d.exists) break;
+      try { d = await FBX.db.collection('identifiers').doc(keys[i]).get(); }
+      catch (e) { throw { code: 'app/lookup' }; }
+      if (d && d.exists) break;
     }
     if (!d || !d.exists) throw { code: 'auth/invalid-credential' };
     email = String((d.data() || {}).email || '');
     if (!email) throw { code: 'auth/invalid-credential' };
   }
   return FBX.auth.signInWithEmailAndPassword(email, pass);
+}
+// رسالة الدخول: فشل قراءة المعرّف ليس كلمة مرور خطأ
+function fbLoginMsg(e) {
+  const c = (e && e.code) || '';
+  if (c === 'app/lookup') return 'تعذّر الوصول إلى بيانات الدخول الآن. تحقق من الإنترنت ثم حاول مرة أخرى.';
+  if (c === 'app/empty') return 'اكتب بيانات الدخول.';
+  if (c === 'auth/invalid-credential' || c === 'auth/wrong-password' || c === 'auth/user-not-found' || c === 'auth/invalid-email') {
+    return 'البريد الإلكتروني أو رقم الهاتف أو اسم المستخدم، أو كلمة المرور، غير صحيحة.';
+  }
+  return fbErrMsg(e);
 }
 function fbSetSync(txt, warn) {
   const b = $('#demoBadge');
@@ -5531,17 +5549,22 @@ async function fbFlush() {
         const r = await fbPushDoc(op);
         done.push(op);
         if (r && r.merged) merged.push(op);
+        if (r && r.conflict && op.del) {
+          // السجل تغيّر على جهاز آخر: لا يُحذف بلا مراجعة، ويُعرض ذلك للفاعل
+          await refusedDelete(op, null); done.push(op); continue;
+        }
         if (r && r.conflict && op.c === 'pays') {
           // رقم إيصال مستخدم بالفعل: لا يُعاد الرقم ولا يُكتب فوق إيصال قائم
           await refusedWrite(op, null, true);
           continue;
         }
         if (r && r.conflict) failed.push(op);
-        else if (op.del) delete FBX.snap[op.c][op.id];
+        else if (op.del) { afterDelete(op); delete FBX.snap[op.c][op.id]; }
         else if (op.c === 'settings') FBX.snap.settings = JSON.stringify(op.data);
         else FBX.snap[op.c][op.id] = JSON.stringify(op.data);
       } catch (e) {
         console.warn('fb push ' + op.c + '/' + op.id, (e && (e.code || e.message)) || e);
+        if (op.del) { await refusedDelete(op, e); done.push(op); continue; }
         if (await refusedWrite(op, e)) { done.push(op); continue; }
         failed.push(op);
       }
@@ -5608,7 +5631,64 @@ function restoreDraft(id) {
   db.orderId = Number(id); db.edit = Number(id); db.view = 'order';
   save(); render();
 }
+// ما يُزال بعد نجاح حذف مستند: صف الدليل ومعرّفات الدخول (الوعد المكتوب في نص التأكيد)
+const FB_DELKEYS = {};
+function afterDelete(op) {
+  if (!FBX || !FBX.db || op.c !== 'users') return;
+  const key = String(op.id);
+  let row = null;
+  try { row = (FBX.snap && FBX.snap.users && FBX.snap.users[key]) ? JSON.parse(FBX.snap.users[key]) : null; } catch (e) { row = null; }
+  // مستند الدليل معرّفه رقم المستخدم، ومستند المستخدم معرّفه uid
+  if (row && row.id != null) FBX.db.collection('directory').doc(String(row.id)).delete().catch(function () { });
+  const rec = FB_DELKEYS[key] || null;
+  const keys = (rec && rec.keys) ? rec.keys : (row ? [normIdent(row.phone), normIdent(row.username)].filter(Boolean) : []);
+  keys.forEach(function (k) { if (k) FBX.db.collection('identifiers').doc(k).delete().catch(function () { }); });
+  delete FB_DELKEYS[key];
+}
+// الحذف ليس تعديلًا بين جهازين: لا إشعار تعارض ولا مسودة، ويُعرض ما حدث للفاعل وحده
+function refusedDelete(op, err) {
+  const c = String((err && (err.code || err.message)) || '');
+  const denied = c.indexOf('permission-denied') >= 0;
+  const row = op.base || op.data || {};
+  const label = op.c === 'orders' ? 'الشحنة ' + code(row) : (op.c === 'users' ? 'المستخدم «' + String(row.name || '') + '»' : 'السجل');
+  return FBX.db.collection(op.c).doc(String(op.id)).get().then(sn => {
+    const server = (sn && sn.exists) ? (sn.data() || {}) : null;
+    if (!server) {
+      // حُذف فعلًا: لا شيء يُعرض
+      if (FBX.snap[op.c]) delete FBX.snap[op.c][op.id];
+      save();
+      return true;
+    }
+    // ما زال على السيرفر: يعود للشاشة كما هو، فلا يظن أحد أنه حُذف
+    const rows = db[op.c] || [];
+    const i = rows.findIndex(x => String(fbKey(op.c, x)) === String(op.id));
+    const back = (i >= 0) ? Object.assign({}, rows[i], server) : Object.assign({ id: Number(op.id) || op.id }, server);
+    // مستند المستخدم معرّفه uid، واللقطة تربط به؛ بدونه يُقرأ الصف كسجل جديد برقم آخر
+    if (op.c === 'users') back.uid = back.uid || String(op.id);
+    if (i >= 0) rows[i] = back; else rows.push(back);
+    // تُسجَّل اللقطة بنفس صيغة المقارنة، وإلا بدا الصف تغييرًا جديدًا وأُعيد إرساله
+    if (FBX.snap[op.c]) FBX.snap[op.c][op.id] = JSON.stringify(fbDoc(op.c, back));
+    save();
+    if (denied) syncNote('تعذّر حذف ' + label + ' لأن الخادم رفض الحذف. لم يتغيّر شيء؛ راجع صلاحيتك أو ارتباط السجل بحركة مالية.', 0);
+    else syncNote('لم يُحذف ' + label + ' لأن بياناته تغيّرت على جهاز آخر، فلم يُحذف شيء. حدّث الصفحة ثم أعد الحذف.', 0);
+    if (typeof uiToast === 'function') uiToast(denied ? 'تعذّر حذف ' + label + '. لم يتغيّر شيء.' : 'لم يُحذف ' + label + '؛ بياناته تغيّرت على جهاز آخر. لم يتغيّر شيء.', 'bad');
+    render();
+    return true;
+  }).catch(() => {
+    syncNote('تعذّر حذف ' + label + '. أعد تحميل الصفحة وتأكد من الحذف.', 0);
+    return true;
+  });
+}
+// سطر السجل والإشعار يُضافان ولا يُعدَّلان: رفضهما ليس تعارضًا مع جهاز آخر
+function refusedAppend(op) {
+  const what = op.c === 'notifs' ? 'الإشعار' : 'سطر السجل';
+  syncNote('نُفِّذت العملية، لكن ' + what + ' لم يُحفظ على الخادم. أعد تحميل الصفحة قبل الاعتماد على السجل.', 0);
+  if (typeof uiToast === 'function') uiToast('نُفِّذت العملية، لكن ' + what + ' لم يُحفظ على الخادم.', 'bad');
+  return Promise.resolve(true);
+}
 function refusedWrite(op, err, force) {
+  if (op && op.del) return refusedDelete(op, err);
+  if (op && (op.c === 'audit' || op.c === 'notifs') && !op.base) return refusedAppend(op);
   const c = String((err && (err.code || err.message)) || '');
   if (!force && c.indexOf('permission-denied') < 0 && c.indexOf('invalid-argument') < 0) return Promise.resolve(false);
   const row = op.data || op.base || {};
@@ -5635,7 +5715,7 @@ function refusedWrite(op, err, force) {
       if (server) {
         const fixed = Object.assign({}, server, { id: Number(op.id) || op.id });
         if (i >= 0) db.orders[i] = fixed; else db.orders.push(fixed);
-        FBX.snap.orders[String(op.id)] = JSON.stringify(server);
+        FBX.snap.orders[String(op.id)] = JSON.stringify(fbDoc('orders', fixed));
         FBX.ver['orders/' + op.id] = Number(server.v) || 0;
       } else if (i >= 0) {
         db.orders.splice(i, 1); delete FBX.snap.orders[String(op.id)];
@@ -5643,8 +5723,10 @@ function refusedWrite(op, err, force) {
     } else if (op.c === 'users') {
       const i = (db.users || []).findIndex(x => String(x.id) === String(op.id));
       if (server) {
-        if (i >= 0) db.users[i] = Object.assign({}, db.users[i], server); else db.users.push(server);
-        FBX.snap.users[String(op.id)] = JSON.stringify(server);
+        if (i >= 0) db.users[i] = Object.assign({}, db.users[i], server, { uid: String(op.id) });
+        else db.users.push(Object.assign({ uid: String(op.id) }, server));
+        const back = (i >= 0) ? db.users[i] : db.users[db.users.length - 1];
+        FBX.snap.users[String(op.id)] = JSON.stringify(fbDoc('users', back));
       } else if (i >= 0) { db.users.splice(i, 1); delete FBX.snap.users[String(op.id)]; }
     }
     save();
@@ -5822,13 +5904,16 @@ async function fbResumeOutbox() {
   for (const e of list) {
     try {
       const r = await fbPushDoc(e);
+      if (r && r.conflict && e.del) { await refusedDelete(e, null); done.push(e); continue; }
       if (r && r.conflict) {
-        notify(['manager', 'staff'], 'لم يُنفَّذ حذف ' + (e.c === 'orders' ? 'الشحنة ' + code(e.data || e.base || {}) : 'سجل') + ' لأن جهازًا آخر عدّله — راجعه');
+        notify(['manager', 'staff'], 'لم يُنفَّذ تعديل ' + (e.c === 'orders' ? 'الشحنة ' + code(e.data || e.base || {}) : 'سجل') + ' لأن جهازًا آخر عدّله — راجعه');
         done.push(e); continue;
       }
       done.push(e);
+      if (e.del) afterDelete(e);
       applyOutbox(e, r && r.data);
     } catch (err) {
+      if (e.del) { await refusedDelete(e, err); done.push(e); continue; }
       if (await refusedWrite(e, err)) { done.push(e); continue; }
       break;
     }
@@ -6069,6 +6154,15 @@ async function fbLoadAll() {
   FBX.snap = fbSnapshot();
   // دليل قديم بلا هاتف/محافظة/عنوان للتاجر: نكمل الصفوف الناقصة في أول اتصال
   if (me && FB_BACKOFFICE[me.fbRole]) {
+    // صفوف دليل بلا مستخدم (حساب محذوف): تُزال تلقائيًا حتى لا يبقى اسم في الدليل
+    const known = {};
+    (db.users || []).forEach(u => { known[String(u.id)] = 1; });
+    Object.keys(loadedDir).forEach(k => {
+      if (!known[k]) {
+        try { FBX.db.collection('directory').doc(k).delete().catch(function () { }); } catch (e) { }
+        delete dir[k];
+      }
+    });
     let needDir = false;
     fbDirRows().forEach(r => {
       const k = String(r.id), was = loadedDir[k] || {};
@@ -6128,7 +6222,15 @@ async function fbSession(u) {
   let snap = null, lastErr = null;
   for (let i = 0; i < 5; i++) {
     try { snap = await FBX.db.doc('users/' + u.uid).get(); lastErr = null; break; }
-    catch (e) { lastErr = e; await new Promise(r => setTimeout(r, 700 * (i + 1))); }
+    catch (e) {
+      // القواعد ترفض قراءة سجل غير موجود: الحساب ليس من الشركة، وليس انقطاع شبكة
+      if (String((e && (e.code || e.message)) || '').indexOf('permission-denied') >= 0) {
+        fbBusy = false; fbRetry = null; await FBX.auth.signOut();
+        $('#loginErr').textContent = 'هذا الحساب غير مسجل في الشركة. تواصل مع المدير.';
+        render(); return;
+      }
+      lastErr = e; await new Promise(r => setTimeout(r, 700 * (i + 1)));
+    }
   }
   if (lastErr) {
     fbBusy = false; fbRetry = u; FB_ONLINE = false; me = null;
@@ -6226,7 +6328,7 @@ async function fbCreateUser(d) {
   await FBX.db.collection('directory').doc(String(d.id)).set(dirDoc, { merge: false });
   const keys = [];
   if (d.phone) keys.push(normIdent(d.phone));
-  if (d.username) keys.push(String(d.username).trim().toLowerCase());
+  if (d.username) keys.push(normIdent(d.username));
   for (const k of keys) {
     if (!k) continue;
     await FBX.db.collection('identifiers').doc(k).set({ email: d.email }, { merge: false });
@@ -6304,8 +6406,8 @@ $('#fbLogin').addEventListener('submit', e => {
     me = u; db.view = ''; clearSearch(); sessionStorage.setItem(SKEY, u.id); render();
     return;
   }
-  fbSignIn(ident, pass).catch(() => {
-    $('#loginErr').textContent = 'البريد الإلكتروني أو رقم الهاتف أو اسم المستخدم، أو كلمة المرور، غير صحيحة.';
+  fbSignIn(ident, pass).catch(err => {
+    $('#loginErr').textContent = fbLoginMsg(err);
   });
 });
 if (!FBX) restore();

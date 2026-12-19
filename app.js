@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.74';
+const BUILD = '2026-12-15.75';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -865,6 +865,8 @@ function resetLock() {
 }
 function lockNow() {
   if (!me || isLocked) return;
+  // حساب لا يُعرف له بريد دخول لا يمكن فتح قفله بكلمة المرور، فقفله يقفل صاحبه خارج نظامه
+  if (FBX && FBX.lockChecked && !FBX.lockEmail) return;
   isLocked = true;
   if (lockTimer) { clearTimeout(lockTimer); lockTimer = null; }
   let box = document.getElementById('lockBox');
@@ -878,11 +880,20 @@ function lockNow() {
       '<form id="lockForm"><input name="lpass" type="password" placeholder="كلمة المرور" required ' +
       'style="width:100%;padding:10px;border-radius:10px;border:1px solid #2b3d59;background:#0f1b2d;color:#fff;margin-bottom:10px">' +
       '<button class="main-btn" type="submit" style="width:100%">فتح</button></form>' +
-      '<p id="lockErr" style="color:#ff9d9d;margin:10px 0 0"></p></div>';
+      '<p id="lockErr" style="color:#ff9d9d;margin:10px 0 0"></p>' +
+      '<div style="display:flex;gap:8px;margin-top:12px">' +
+      '<button id="lockSwitch" type="button" style="flex:1;background:transparent;color:#cfe0ff;border:1px solid #2b3d59;border-radius:10px;padding:9px;cursor:pointer;font:inherit">دخول بحساب آخر</button>' +
+      '<button id="lockOut" type="button" style="flex:1;background:transparent;color:#cfe0ff;border:1px solid #2b3d59;border-radius:10px;padding:9px;cursor:pointer;font:inherit">خروج</button>' +
+      '</div></div>';
     document.body.appendChild(box);
   }
   const inp = document.querySelector('#lockForm [name="lpass"]');
   if (inp) { inp.value = ''; setTimeout(function () { inp.focus(); }, 50); }
+  // مخرج صريح من القفل: من لا يستطيع فتحه يعود إلى شاشة الدخول بدل أن يبقى محبوسًا
+  const outBtn = document.getElementById('lockOut');
+  if (outBtn) outBtn.onclick = function () { signOutNow(); };
+  const swBtn = document.getElementById('lockSwitch');
+  if (swBtn) swBtn.onclick = function () { signOutNow(); };
 }
 function unlockNow() {
   isLocked = false;
@@ -910,16 +921,22 @@ async function authEmailOf(u) {
 }
 async function tryUnlock(pass) {
   if (FB_ONLINE && FBX && FBX.auth) {
+    const u = (db.users || []).find(v => v.id === me.id) || {};
+    const email = await authEmailOf(u);
+    // لا بريد دخول لهذا الحساب: كلمة المرور ليست خاطئة، بل لا يمكن التحقق منها هنا
+    if (!email) return { ok: false, why: 'no-email' };
     try {
-      const u = (db.users || []).find(v => v.id === me.id) || {};
-      const email = await authEmailOf(u);
-      if (!email) return false;
       await FBX.auth.signInWithEmailAndPassword(email, pass);
-      return true;
-    } catch (e) { return false; }
+      return { ok: true };
+    } catch (e) {
+      const c = (e && e.code) || '';
+      if (c === 'auth/wrong-password' || c === 'auth/invalid-credential' || c === 'auth/invalid-login-credentials') return { ok: false, why: 'bad-pass' };
+      if (c === 'auth/too-many-requests') return { ok: false, why: 'too-many' };
+      return { ok: false, why: 'failed' };
+    }
   }
   const u = (db.users || []).find(v => v.id === me.id) || {};
-  return String(u.pass || '') === String(pass || '');
+  return String(u.pass || '') === String(pass || '') ? { ok: true } : { ok: false, why: 'bad-pass' };
 }
 function restore() {
   const id = Number(sessionStorage.getItem(SKEY) || 0);
@@ -1006,6 +1023,8 @@ function menuFor(u) {
 }
 
 function render() {
+  // بعد الخروج تُمسح البيانات، فلا يُرسم شيء عليها
+  if (!db) return;
   try { if (me && db.view) localStorage.setItem('meteors_view', db.view); } catch (e) { }
   if (!me) {
     const wait = !!(FBX && (!fbAuthDone || fbBusy));
@@ -5009,10 +5028,14 @@ document.addEventListener('submit', async e => {
     e.preventDefault();
     const f = new FormData(e.target);
     const pass = String(f.get('lpass') || '');
-    tryUnlock(pass).then(function (ok) {
-      if (ok) { unlockNow(); render(); return; }
+    tryUnlock(pass).then(function (r) {
+      if (r && r.ok) { unlockNow(); render(); return; }
       const er = document.getElementById('lockErr');
-      if (er) er.textContent = 'كلمة المرور غير صحيحة.';
+      const why = (r && r.why) || 'failed';
+      if (er) er.textContent = why === 'bad-pass' ? 'كلمة المرور غير صحيحة.'
+        : why === 'no-email' ? 'تعذّر التحقق من حساب الدخول لهذا المستخدم، فلا يمكن فتح القفل بكلمة المرور. استخدم «دخول بحساب آخر».'
+          : why === 'too-many' ? 'محاولات كثيرة. انتظر قليلًا ثم أعد المحاولة.'
+            : 'تعذّر فتح القفل الآن. أعد المحاولة، أو استخدم «دخول بحساب آخر».';
     });
     return;
   }
@@ -5099,7 +5122,7 @@ async function clearDeviceData() {
     document.addEventListener(ev, bump, true);
   });
 })();
-$('#outBtn').addEventListener('click', async () => {
+async function signOutNow() {
   const wasOnline = FB_ONLINE;
   try { if (wasOnline && FBX) await FBX.auth.signOut(); } catch (e) { }
   FB_ONLINE = false;
@@ -5114,7 +5137,8 @@ $('#outBtn').addEventListener('click', async () => {
   }
   // النسخة التجريبية على الجهاز: بيانات وهمية، ولا يُمسح حساب حقيقي
   render();
-});
+}
+$('#outBtn').addEventListener('click', () => { signOutNow(); });
 
 $('#loginUserBtn').addEventListener('click', () => {
   const id = Number($('#loginUser').value);
@@ -6684,6 +6708,13 @@ async function fbSession(u) {
     const lv = localStorage.getItem('meteors_view') || '';
     db.view = lv && VIEWS_OK.indexOf(lv) >= 0 ? lv : '';
   } catch (e) { db.view = ''; }
+  // هل يمكن فتح قفل هذه الجلسة أصلًا؟ يُعرف مرة واحدة عند الدخول
+  FBX.lockEmail = '';
+  FBX.lockChecked = false;
+  authEmailOf((db.users || []).find(v => v.id === me.id) || {}).then(function (em) {
+    FBX.lockEmail = em || '';
+    FBX.lockChecked = true;
+  }).catch(function () { FBX.lockEmail = ''; FBX.lockChecked = true; });
   render();
   loadChip();
   fbLoadRest();

@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.94';
+const BUILD = '2026-12-15.97';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -1137,6 +1137,35 @@ function applyPend() {
     line.hidden = true;
   }
 }
+// ما لم يؤكده الخادم بعد: يظهر على كل شاشة حتى لا يُقرأ رقم غير محفوظ بلا تحذير
+function unsavedBanner() {
+  let el = document.getElementById('unsavedBar');
+  const n = (FB_ONLINE && typeof outboxCount === 'function') ? outboxCount() : 0;
+  if (!n) { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'unsavedBar';
+    el.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:125;background:#8a5a00;color:#fff;padding:10px 14px;font-size:14px;font-weight:600;text-align:center';
+    document.body.appendChild(el);
+  }
+  el.textContent = 'تغييرات لم يصل تأكيد الخادم بها بعد (' + n + '). الأرقام على الشاشة قد تكون غير محفوظة.';
+}
+// فحص بدء العمل: ما ينقص هذا الحساب ليعمل من أول يوم، ومن يضيفه
+function onboardNote() {
+  if (!me) return '';
+  const miss = [];
+  if (me.fbRole === 'merchant' || me.role === 'merchant') {
+    if (!Number(me.priceList)) miss.push('قائمة أسعارك غير مربوطة. يربطها المدير من «قوائم الأسعار».');
+  }
+  if (me.fbRole === 'courier' || me.role === 'courier') {
+    if (!(Number(commCfg(me).value) > 0)) miss.push('عمولتك غير محددة. يحددها المدير من «حسابات المندوبين».');
+    if (!(courierMax(me) > 0)) miss.push('حد التحصيل الخاص بك غير محدد. يحدده المدير من «حسابات المندوبين».');
+  }
+  if (me.role === 'staff' && !Number(me.branch)) miss.push('فرعك غير محدد. يحدده المدير من شاشة المستخدمين.');
+  if (!miss.length) return '';
+  return '<div class="alert warn" id="onboardNote" style="border-inline-start:4px solid #8a5a00"><b>قبل أن تبدأ:</b><ul style="margin:6px 0 0;padding-inline-start:18px">' +
+    miss.map(function (m) { return '<li>' + m + '</li>'; }).join('') + '</ul></div>';
+}
 function render() {
   // بعد الخروج تُمسح البيانات، فلا يُرسم شيء عليها
   if (!db) return;
@@ -1183,6 +1212,7 @@ function render() {
   page();
   labelTables();
   try { applyPend(); } catch (e) { }
+  try { unsavedBanner(); } catch (e) { }
   save();
 }
 // على الهاتف تتحول الجداول إلى بطاقات: كل خانة تأخذ عنوان عمودها من صف العناوين
@@ -2426,6 +2456,7 @@ function page() {
   let h = '';
   switch (db.view) {
     case 'dash':
+      h = onboardNote();
       const dq = String(db.q || '').trim().toLowerCase();
       let dlist = o.slice(-6).reverse();
       if (dq) dlist = o.filter(x => codeHit(x, dq) || (x.cust.name + ' ' + x.cust.phone + ' ' + userName(x.merchantId)).toLowerCase().indexOf(dq) >= 0);
@@ -2434,6 +2465,7 @@ function page() {
         '<div class="searchbar"><input id="q" placeholder="بحث بالبوليصة أو اسم العميل أو الهاتف" value="' + (db.q || '') + '"></div>' + table(dlist);
       break;
     case 'sdash': {
+      h = onboardNote();
       const ms = myMerchants();
       const ids = ms.map(m => m.id);
       const mine = o.filter(x => ids.indexOf(x.merchantId) >= 0);
@@ -2563,6 +2595,7 @@ function page() {
       break;
     }
     case 'csdash': {
+      h = onboardNote();
       const open = db.orders.filter(x => x.needFollow).slice().sort((a, b) => String((b.needFollow || {}).ts || '').localeCompare(String((a.needFollow || {}).ts || '')));
       const done = db.orders.filter(x => !x.needFollow && x.followDone).slice().sort((a, b) => String((b.followDone || {}).ts || '').localeCompare(String((a.followDone || {}).ts || ''))).slice(0, 20);
       const flt = db.csFilter === 'done' ? 'done' : 'open';
@@ -3180,7 +3213,8 @@ function page() {
             ? '<div class="alert info">هذا اليوم أُقفل ثم تُرجع عن إقفاله' + ((dayCloseAny(dp) || {}).revTs ? ' في ' + dayCloseAny(dp).revTs : '') + '. سجل الإقفال باقٍ في السجل، ولا يُقفل اليوم مرة أخرى — سجّل الفرق في ملاحظة على الحركة، أو يطلب من المالك حذف سجل الإقفال المتراجع من السجل المالي.</div>'
             : '<div class="head" style="margin-top:16px"><h2>إقفال اليوم</h2><p>اكتب النقدية المعدودة في الدرج؛ الفرق يُسجَّل كما هو ولا يُعدّل</p></div>' +
             '<form class="form" id="dcf"><input type="hidden" name="ddate" value="' + dp + '">' +
-            '<label>النقدية المعدودة<input name="dcount" type="number" min="0" step="1" value="' + Math.max(0, d.expected) + '" required></label>' +
+            '<label>النقدية المعدودة — المتوقع في الدرج ' + money(d.expected) + '<input name="dcount" type="number" min="0" step="1" value="' + Math.max(0, d.expected) + '" required></label>' +
+            '<p class="hint">عدّ النقدية حتى تصل إلى ' + money(d.expected) + '. أي فرق يُسجَّل كما هو ويحتاج تأكيدًا صريحًا.</p>' +
             '<label class="wide">ملاحظة<input name="dnote" placeholder="مثال: فرق 20 ج.م مع مندوب"></label>' +
             '<button class="main-btn" type="submit">إقفال اليوم</button></form>'));
       break;
@@ -3403,6 +3437,7 @@ function page() {
       break;
     }
     case 'mdash': {
+      h = onboardNote();
       const all = o.filter(x => x.merchantId === me.id);
       const mf = db.mfilter || 'الكل';
       const mq = String(db.mq || '').trim().toLowerCase();
@@ -3503,6 +3538,7 @@ function page() {
       break;
     }
     case 'cdash': {
+      h = onboardNote();
       const mine = o.filter(x => Number(x.courierId) === Number(me.id) && !x.holder);
       const today = now().slice(0, 10);
       let todayList = mine.filter(x => x.hist.some(h => dayOf(h.ts) === today));
@@ -3627,6 +3663,8 @@ function page() {
       break;
     }
   }
+  // فحص بدء العمل يظهر أعلى أول شاشة، مرة واحدة، فوق محتواها
+  if (h && ['dash', 'mdash', 'cdash', 'sdash', 'csdash'].indexOf(db.view) >= 0) h = onboardNote() + h;
   $('#page').innerHTML = h;
   // شاشات المال: علامة واضحة أن الأرقام محفوظة من آخر فتح حتى تصل قراءة جديدة
   if (FBX.cached && ['money', 'dayclose', 'reports', 'ledger', 'caccounts', 'cashboard', 'mdash'].indexOf(db.view) >= 0) {
@@ -4753,9 +4791,9 @@ onSubmit(async e => {
     const feeIn = Number(f.get('fee')) || 0;
     const feeOut = (canFee() && canOverrideFee()) ? feeIn : (listFee || feeIn);
     if (me.role === 'merchant' && !(feeOut > 0)) {
-      pageNotice('bad', !me.priceList
-        ? 'لا توجد قائمة أسعار مرتبطة بحسابك، فلا يمكن حساب سعر الشحن. تواصل مع الشركة لتُربط قائمتك.'
-        : 'هذه المحافظة غير مغطاة في قائمتك. تواصل مع الشركة.');
+      pageNotice('bad', !Number(me.priceList)
+        ? 'حسابك لم تُسند إليه قائمة أسعار بعد، فلا يمكن حساب سعر الشحن. تواصل مع المكتب لتُسند قائمتك.'
+        : 'محافظة «' + govIn + '» ليست في قائمة أسعارك. تواصل مع المكتب قبل الحفظ.');
       return;
     }
     const ph1 = normPhone(f.get('cphone'));
@@ -4968,6 +5006,10 @@ onSubmit(async e => {
     const d = dayStats(date);
     const diff = counted - d.expected;
     const note = String(f.get('dnote') || '').trim();
+    // فرق غير صفري: تأكيد صريح منفصل قبل تسجيله في دفاتر الشركة
+    if (diff !== 0) {
+      if (!(await uiConfirm('الفرق ليس صفرًا: المعدود ' + money(counted) + ' والمتوقع ' + money(d.expected) + '، أي ' + money(diff) + '.\n\nسيُسجَّل هذا الفرق في دفاتر الشركة كما هو. هل تؤكد الإقفال بهذا الفرق؟'))) return;
+    }
     if (!(await uiConfirm('إقفال يوم ' + date + '؟\n\nالمتوقع في الدرج ' + money(d.expected) + ' · المعدود ' + money(counted) +
       ' · الفرق ' + money(diff) + '\n\nبعد الإقفال لا تتغير مبالغ هذا اليوم، وأي حركة مالية عليه تُرفض.'))) return;
     db.custodies = db.custodies || [];
@@ -6727,6 +6769,7 @@ function cacheNote() {
   return FBX.cached ? '<div class="filters"><span class="chip s-2">أرقام محفوظة من آخر فتح — تُحدَّث الآن</span></div>' : '';
 }
 function fbSyncChip() {
+  try { unsavedBanner(); } catch (e) { }
   if (!FB_ONLINE) return;
   const pending = outboxCount();
   const b = $('#demoBadge');
@@ -7205,12 +7248,15 @@ async function fbCreateUser(d) {
     await sec.auth().signOut();
   } finally { try { await sec.delete(); } catch (e) { } }
   if (!newUid) throw new Error('no-uid');
-  await FBX.db.collection('users').doc(newUid).set({
+  const userDoc = {
     id: d.id, name: d.name, email: d.email, emailInternal: !!d.emailInternal,
     phone: d.phone || '', username: d.username || '',
     role: d.fbRole, on: d.on !== false, branch: d.branch || 1, perms: d.perms || [],
     createdBy: Number(d.createdBy) || 0
-  }, { merge: false });
+  };
+  // قائمة أسعار التاجر جزء من حسابه: بلا كتابتها لا يستطيع رفع بوليصة واحدة
+  if (d.fbRole === 'merchant') userDoc.priceList = Number(d.priceList) || 0;
+  await FBX.db.collection('users').doc(newUid).set(userDoc, { merge: false });
   const dirDoc = { id: d.id, name: d.name, role: d.fbRole, uid: newUid };
   if (d.role === 'merchant' || d.fbRole === 'merchant') { dirDoc.phone = d.phone || ''; dirDoc.gov = d.gov || ''; dirDoc.addr = d.addr || ''; }
   await FBX.db.collection('directory').doc(String(d.id)).set(dirDoc, { merge: false });

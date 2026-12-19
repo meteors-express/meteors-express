@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.68';
+const BUILD = '2026-12-15.69';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -3733,7 +3733,7 @@ document.addEventListener('click', async e => {
     if (!p || p.status === 'canceled') return;
     const s = document.querySelector('[data-pc="' + p.id + '"]');
     p.courierId = Number(s.value); p.status = 'assigned';
-    notify(['courier'], 'طلب استلام جديد من ' + userName(p.merchantId));
+    notify(['courier'], 'طلب استلام جديد من ' + userName(p.merchantId), [p.courierId]);
     render(); return;
   }
   if (t = e.target.closest('[data-pdone]')) {
@@ -3756,7 +3756,7 @@ document.addEventListener('click', async e => {
     x.courierPhone = (db.users.find(u => u.id === id) || {}).phone || '';
     x.hist.push({ ts: now(), by: me.name, text: 'تم تعيين مندوب: ' + userName(id) });
     logAct('عيّن مندوب ' + userName(id) + ' على ' + code(x));
-    notify(['manager', 'staff', 'courier'], 'الشحنة ' + code(x) + ' تم تعيينها للمندوب ' + userName(id));
+    notify(['manager', 'staff', 'courier'], 'الشحنة ' + code(x) + ' تم تعيينها للمندوب ' + userName(id), [id]);
     render(); return;
   }
   if (t = e.target.closest('[data-edit]')) {
@@ -3971,7 +3971,7 @@ document.addEventListener('click', async e => {
     open.forEach(e => { e.settled = 1; e.settledTs = now(); e.settledBy = me.name; e.payId = commRec.id; });
     db.custodies.unshift(commRec);
     logAct('صرف عمولة ' + money(sum) + ' لـ ' + userName(cid));
-    notify(['manager', 'courier'], 'عمولة صُرفت: ' + money(sum) + ' لـ ' + userName(cid));
+    notify(['manager', 'courier'], 'عمولة صُرفت: ' + money(sum) + ' لـ ' + userName(cid), [cid]);
     render(); return;
   }
   if (t = e.target.closest('[data-receivecustody]')) {
@@ -4177,7 +4177,7 @@ document.addEventListener('click', async e => {
     rec.reversed = 1; rec.revTs = now(); rec.revBy = me.name;
     db.custodies.unshift({ id: uidDoc(), ts: now(), type: 'commission-rev', of: rec.id, from: rec.from, to: me.id, by: me.name, orders: 0, cash: sum, commission: sum, net: 0, taken: 1 });
     logAct('تراجع عن صرف عمولة ' + userName(rec.from) + ' — ' + money(sum));
-    notify(['manager', 'courier'], 'تراجع عن صرف عمولة ' + userName(rec.from) + ': ' + money(sum));
+    notify(['manager', 'courier'], 'تراجع عن صرف عمولة ' + userName(rec.from) + ': ' + money(sum), [rec.from]);
     render(); return;
   }
   if (t = e.target.closest('[data-revclose]')) {
@@ -4702,7 +4702,8 @@ document.addEventListener('submit', async e => {
     if (!(await uiConfirm('إقفال يوم ' + date + '؟\n\nالمتوقع في الدرج ' + money(d.expected) + ' · المعدود ' + money(counted) +
       ' · الفرق ' + money(diff) + '\n\nبعد الإقفال لا تتغير مبالغ هذا اليوم، وأي حركة مالية عليه تُرفض.'))) return;
     db.custodies = db.custodies || [];
-    db.custodies.unshift({ id: uidDoc(), ts: now(), type: 'dayclose', date: date, cash: counted, expected: d.expected,
+    // معرّف إقفال اليوم ثابت لليوم: محاولة إقفال ثانية لنفس اليوم لا تُنشئ سجلًا ثانيًا
+    db.custodies.unshift({ id: 'dc-' + date, ts: now(), type: 'dayclose', date: date, cash: counted, expected: d.expected,
       diff: diff, received: d.received, paid: d.paidM, paidCash: d.paidCash, commission: d.comm, orders: d.delivered, methodTotals: d.bm,
       note: note, by: me.name });
     logAct('أقفل يوم ' + date + ' — معدود ' + money(counted) + '، متوقع ' + money(d.expected) + '، فرق ' + money(diff));

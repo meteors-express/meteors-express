@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.91';
+const BUILD = '2026-12-15.93';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -3097,7 +3097,8 @@ function page() {
           holders.map(hd => '<tr><td>' + hd.u.name + '</td><td>' + hd.list.length + '</td><td>' + money(custodyAmount(hd.list)) +
             ' <span class="chip s-' + (custodyPending(hd.list) ? 2 : 3) + '">' + (custodyPending(hd.list) ? 'بانتظار الاستلام' : 'مُستلَمة') + '</span></td><td>' + retsOf(hd.list).length + '</td>' +
             '<td class="mono">' + ((hd.list[0] || {}).custodyTs || '—') + '</td>' +
-            '<td>' + (can('custody.receive') ? '<button class="mini" data-receivecustody="' + hd.id + '">استلمت العهدة</button>' : '<span class="chip s-2">بانتظار الاستلام</span>') +
+            '<td>' + (can('custody.receive') && custodyPending(hd.list) ? '<button class="mini" data-receivecustody="' + hd.id + '">استلمت العهدة</button>'
+              : '<span class="chip s-' + (custodyPending(hd.list) ? 2 : 3) + '">' + (custodyPending(hd.list) ? 'بانتظار الاستلام' : 'مُستلَمة') + '</span>') +
             '<button class="mini" data-printcustody="' + hd.id + '">كشف</button></td></tr>').join('') + '</table></div>'
           : '<p class="empty">لا توجد عهد مع الموظفين.</p>') +
         '<div class="head" style="margin-top:18px"><h2>سجل تحويل العهد</h2><p>من سلّم لمن، ومتى</p></div>' +
@@ -3297,12 +3298,14 @@ function page() {
         '<label>الهاتف<input name="uphone" type="text" dir="ltr" placeholder="01xxxxxxxxx"></label>' +
         '<label>اسم المستخدم<input name="uusername" type="text" dir="ltr" placeholder="مثال: nour"></label>' +
         (FB_ONLINE ?
-          '<label>كلمة المرور<input name="upass" type="text" dir="ltr" minlength="6" required placeholder="٦ حروف على الأقل"></label>' +
+          '<label>كلمة المرور<input name="upass" type="password" dir="ltr" minlength="6" required placeholder="٦ حروف على الأقل"></label>' +
           '<label>رقم سجل موجود (عند إعادة إنشاء حساب لتاجر نشط)<input name="urecid" type="number" min="0" placeholder="اتركه فارغًا لحساب جديد"></label>' : '') +
         '<label>الدور<select name="urole">' + (FB_ONLINE
           ? Object.keys(FB_ROLE_LABEL).filter(r => addableRoles().indexOf(FB_APP_ROLE[r] || 'staff') >= 0).map(r => '<option value="' + r + '"' + (r === 'warehouse' ? ' selected' : '') + '>' + FB_ROLE_LABEL[r] + '</option>').join('')
           : Object.keys(ROLE).filter(r => addableRoles().indexOf(r) >= 0).map(r => '<option value="' + r + '"' + (r === 'staff' ? ' selected' : '') + '>' + ROLE[r] + '</option>').join('')) + '</select></label>' +
         '<label>الفرع<select name="ubranch">' + db.branches.map(b => '<option value="' + b.id + '">' + b.name + '</option>').join('') + '</select></label>' +
+        '<label>قائمة الأسعار (للتجار)<select name="uprice">' + (db.priceLists || []).map(l => '<option value="' + l.id + '">' + l.name + '</option>').join('') + '</select></label>' +
+        '<div class="alert bad" id="userErr" hidden style="grid-column:1/-1"></div>' +
         ((FB_ONLINE || me.role !== 'manager')
           ? '<div class="permgroup"><h4>الصلاحيات (ما لم يُحدَّد لا يُسمح به)</h4>' +
             PERMS.concat(CPERMS).concat(MPERMS.filter(p => !PERMS.some(q => q[0] === p[0]) && !CPERMS.some(q => q[0] === p[0])))
@@ -4733,7 +4736,9 @@ onSubmit(async e => {
     const feeIn = Number(f.get('fee')) || 0;
     const feeOut = (canFee() && canOverrideFee()) ? feeIn : (listFee || feeIn);
     if (me.role === 'merchant' && !(feeOut > 0)) {
-      alert('هذه المحافظة غير مغطاة في قائمة أسعارك. تواصل مع الشركة قبل رفع البوليصة.');
+      pageNotice('bad', !me.priceList
+        ? 'لا توجد قائمة أسعار مرتبطة بحسابك، فلا يمكن حساب سعر الشحن. تواصل مع الشركة لتُربط قائمتك.'
+        : 'هذه المحافظة غير مغطاة في قائمتك. تواصل مع الشركة.');
       return;
     }
     const ph1 = normPhone(f.get('cphone'));
@@ -4839,16 +4844,40 @@ onSubmit(async e => {
       alert('أُرسل طلبك إلى الشركة وهو بانتظار الموافقة. يبقى الطلب كما هو حتى تتم الموافقة.');
       return;
     }
-    fields.forEach(function (fd) {
-      if (fd.key === 'cod' || fd.key === 'fee') x[fd.key] = Number(fd.to) || 0;
+    // التاجر لا يكتب المبلغ المطلوب في المستند (القواعد تسمح له بـ cust وdesc وfee فقط)،
+    // فتغيير المبلغ يمر بطلب موافقة، وما عداه يُكتب مباشرة
+    const codOnly = fields.filter(function (fd) { return fd.key === 'cod'; });
+    const direct = fields.filter(function (fd) { return fd.key !== 'cod'; });
+    if (me.role === 'merchant' && codOnly.length) {
+      if (pendingEdit(x.id)) {
+        pageNotice('bad', 'يوجد طلب تعديل على ' + code(x) + ' بانتظار الموافقة بالفعل.');
+        db.edit = 0; render(); return;
+      }
+      db.edits = db.edits || [];
+      db.edits.unshift({ id: uidDoc(), ts: now(), orderId: x.id, merchantId: me.id, by: me.name, byId: me.id, status: 'pending', fields: codOnly, note: codOnly.map(function (fd) { return fd.label + ': ' + money(fd.from) + ' ← ' + money(fd.to); }).join(' | ') });
+      logAct('طلب تعديل المبلغ على ' + code(x) + ' من ' + me.name + ': ' + codOnly.map(function (fd) { return money(fd.from) + ' ← ' + money(fd.to); }).join(' | '));
+      notify(['manager', 'staff'], 'طلب تعديل المبلغ من ' + me.name + ' على ' + code(x) + ' — بانتظار الموافقة');
+    }
+    direct.forEach(function (fd) {
+      if (fd.key === 'fee') x.fee = Number(fd.to) || 0;
       else if (fd.key === 'desc') x.desc = String(fd.to);
       else x.cust[fd.key] = String(fd.to);
     });
     // التاجر يملك cust وdesc وfee فقط؛ سجل الحركة يكتبه المكتب في سجله، لا في مستند الشحنة
     if (me.role !== 'merchant') x.hist.push({ ts: now(), by: me.name, text: 'تعديل بيانات — ' + ch.join(' | ') });
-    logAct('عدّل بيانات ' + code(x) + ': ' + ch.join(' | '));
-    notify(['manager', 'staff'], 'تعديل على ' + code(x) + ' بواسطة ' + me.name);
-    db.edit = 0; render(); return;
+    if (direct.length) {
+      logAct('عدّل بيانات ' + code(x) + ': ' + direct.map(function (fd) { return fd.label + ': ' + (fd.from || '—') + ' ← ' + (fd.to || '—'); }).join(' | '));
+      notify(['manager', 'staff'], 'تعديل على ' + code(x) + ' بواسطة ' + me.name);
+    }
+    db.edit = 0; render();
+    if (me.role === 'merchant' && codOnly.length) {
+      pageNotice('ok', direct.length
+        ? 'تم حفظ تعديل البيانات. وتغيير المبلغ أُرسل للشركة للموافقة، ولا يُطبَّق قبل موافقتها.'
+        : 'تم إرسال تغيير المبلغ للشركة للموافقة. المبلغ الحالي ' + money(x.cod) + ' حتى تُوافق.');
+    } else if (direct.length) {
+      pageNotice('ok', 'تم حفظ تعديل بيانات ' + code(x) + '.');
+    }
+    return;
   }
   if (/^lost[0-9]+$/.test(e.target.id)) {
     e.preventDefault();
@@ -4998,18 +5027,24 @@ onSubmit(async e => {
   }
   if (e.target.id === 'uf') {
     e.preventDefault();
-    if (!can('users.add')) return;
+    const userErr = function (msg) {
+      const box = document.getElementById('userErr');
+      if (box) { box.textContent = msg; box.hidden = false; }
+      pageNotice('bad', msg);
+    };
+    if (!can('users.add')) { userErr('لا تملك صلاحية إضافة مستخدم.'); return; }
+    if (!String(new FormData(e.target).get('uname') || '').trim()) { userErr('اكتب اسم المستخدم أولًا.'); return; }
     const f = new FormData(e.target);
     const name = String(f.get('uname') || '').trim();
     const role = String(f.get('urole') || 'staff');
     if (!name) return;
     const appRole = FB_ONLINE ? (FB_APP_ROLE[role] || 'staff') : role;
-    if (!mayAddRole(appRole)) { alert('لا تملك صلاحية إنشاء حساب بدور ' + (ROLE[appRole] || role) + '.'); return; }
+    if (!mayAddRole(appRole)) { userErr('لا تملك صلاحية إنشاء حساب بدور ' + (ROLE[appRole] || role) + '.'); return; }
     const reqPerms = [];
     f.forEach((v, k) => { if (k.indexOf('perm:') === 0 && v) reqPerms.push(k.slice(5)); });
     if (me.role !== 'manager') {
       const extra = reqPerms.filter(k => grantablePerms().indexOf(k) < 0);
-      if (extra.length) { alert('لا يمكنك منح صلاحية لا تملكها: ' + extra.map(permLabel).join('، ')); return; }
+      if (extra.length) { userErr('لا يمكنك منح صلاحية لا تملكها: ' + extra.map(permLabel).join('، ')); return; }
     }
     if (FB_ONLINE) {
       const emailIn = String(f.get('uemail') || '').trim();
@@ -5017,15 +5052,17 @@ onSubmit(async e => {
       const userIn = String(f.get('uusername') || '').trim().toLowerCase();
       const pass = String(f.get('upass') || '');
       if (!FB_ROLE_LABEL[role]) return;
-      if (phoneIn && !phoneOk(phoneIn)) { alert(PHONE_MSG); return; }
-      if (pass.length < 6) { alert('كلمة المرور يجب ألا تقل عن ٦ أحرف.'); return; }
-      if (!emailIn && !phoneIn && !userIn) { alert('اكتب بريدًا إلكترونيًا أو رقم هاتف أو اسم مستخدم، فبها يتم الدخول.'); return; }
+      if (phoneIn && !phoneOk(phoneIn)) { userErr('رقم الهاتف غير صحيح: ' + PHONE_MSG); return; }
+      if (pass.length < 6) { userErr('كلمة المرور مطلوبة، ولا تقل عن ٦ أحرف.'); return; }
+      if (!emailIn && !phoneIn && !userIn) { userErr('اكتب بريدًا إلكترونيًا أو رقم هاتف أو اسم مستخدم، فبها يتم الدخول.'); return; }
       const pKey = phoneIn ? normIdent(phoneIn) : '';
       const uKey = userIn || '';
       const dupe = db.users.some(u => (pKey && u.phone && normPhone(u.phone) === normPhone(pKey)) || (uKey && String(u.username || '').toLowerCase() === uKey));
-      if (dupe) { alert(pKey && db.users.some(u => u.phone && normPhone(u.phone) === normPhone(pKey)) ? 'رقم الهاتف مستخدم بالفعل لحساب آخر.' : 'اسم المستخدم مستخدم بالفعل.'); return; }
+      if (dupe) { userErr(pKey && db.users.some(u => u.phone && normPhone(u.phone) === normPhone(pKey)) ? 'رقم الهاتف مستخدم بالفعل لحساب آخر.' : 'اسم المستخدم مستخدم بالفعل.'); return; }
       // بلا تحديد يدوي: صلاحيات الدور من نفس خريطة الفحص، فلا يعمل الموظف الجديد بلا شاشات
       const perms = reqPerms.length ? reqPerms.slice() : (FB_PERMS[role] || []).slice();
+      const priceIn = Number(f.get('uprice')) || 0;
+      if (role === 'merchant' && !(db.priceLists || []).length) { userErr('لا توجد قائمة أسعار بعد. أضف قائمة من «قوائم الأسعار» ثم أنشئ حساب التاجر.'); return; }
       const recIn = Number(f.get('urecid')) || 0;
       const newId = recIn || uid();
       const btn = e.target.querySelector('button[type="submit"]');
@@ -5038,7 +5075,8 @@ onSubmit(async e => {
         return fbCreateUser({
           id: newId, name: name, email: authEmail, emailInternal: !emailIn,
           phone: phoneIn, username: userIn, pass: pass, fbRole: role,
-          on: !!f.get('uon'), branch: Number(f.get('ubranch')) || 1, perms: perms, createdBy: me.id
+          on: !!f.get('uon'), branch: Number(f.get('ubranch')) || 1, perms: perms, createdBy: me.id,
+          priceList: role === 'merchant' ? (priceIn || Number(((db.priceLists || [])[0] || {}).id) || 0) : undefined
         }).then(newUid => {
           const u = {
             id: newId, uid: newUid, name: name, email: authEmail, emailInternal: !emailIn,
@@ -5056,7 +5094,7 @@ onSubmit(async e => {
           pageNotice('ok', 'تم حفظ المستخدم ' + name + '.');
           render();
         });
-      }).catch(err => { reset(); alert(fbUserErr(err)); });
+      }).catch(err => { reset(); userErr(fbUserErr(err)); });
       return;
     }
     if (!ROLE[role]) return;
@@ -6101,6 +6139,7 @@ async function fbFlush() {
           // السجل تغيّر على جهاز آخر: لا يُحذف بلا مراجعة، ويُعرض ذلك للفاعل
           await refusedDelete(op, null); done.push(op); continue;
         }
+        if (r && r.merchantFields) { await refusedWrite(op, { code: 'permission-denied' }, true); done.push(op); continue; }
         if (r && r.conflict && op.c === 'pays') {
           // رقم إيصال مستخدم بالفعل: لا يُعاد الرقم ولا يُكتب فوق إيصال قائم
           await refusedWrite(op, null, true);

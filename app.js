@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.67';
+const BUILD = '2026-12-15.68';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -698,15 +698,15 @@ function nextPayNo() {
 // صف الإيصال الذي يُكتب داخل المعاملة، ومعرّفه = رقمه
 function payMaker(merchantId, kind, orderIds, total, method) {
   return function (no) {
-    const id = 'P-' + no;
-    return { id: id, no: id, ts: now(), by: me.name, byId: me.id, merchantId: merchantId, kind: kind,
+    const pno = 'P-' + no;
+    return { id: uidDoc(), no: pno, ts: now(), by: me.name, byId: me.id, merchantId: merchantId, kind: kind,
       orders: orderIds.slice(), count: orderIds.length, total: total, method: method || PAY_METHODS[0], reversed: 0 };
   };
 }
 function payRecord(merchantId, kind, orderIds, total, method, no) {
   db.pays = db.pays || [];
   const pno = no || nextPayNo();
-  const rec = { id: pno, no: pno, ts: now(), by: me.name, byId: me.id, merchantId: merchantId, kind: kind,
+  const rec = { id: uidDoc(), no: pno, ts: now(), by: me.name, byId: me.id, merchantId: merchantId, kind: kind,
     orders: orderIds.slice(), count: orderIds.length, total: total, method: method || PAY_METHODS[0], reversed: 0 };
   db.pays.unshift(rec);
   return rec;
@@ -3034,7 +3034,7 @@ function page() {
           : '<p class="empty">لا توجد مدفوعات مسجلة بعد.</p>') +
         '<div class="head" style="margin-top:18px"><h2>العهود والعمولات</h2><p>من سلّم لمن، وما صُرف من عمولات</p></div>' +
         (cust.length ? '<div class="tablewrap"><table class="tb"><tr><th>الوقت</th><th>الحركة</th><th>من</th><th>لـ</th><th>مبالغ</th><th>الطريقة</th><th>نفّذها</th><th></th></tr>' +
-          cust.map(r => '<tr><td class="mono">' + r.ts + '</td><td>' + cKind(r.type) + (r.reversed ? ' <span class="chip s-2">تراجع</span>' : '') + '</td>' +
+          cust.map(r => '<tr><td class="mono">' + r.ts + '</td><td>' + cKind(r.type) + (r.prov ? ' <span class="chip s-3">رقم مؤقت</span>' : '') + (r.reversed ? ' <span class="chip s-2">تراجع</span>' : '') + '</td>' +
             '<td>' + userName(r.from) + '</td><td>' + (r.to === me.id ? me.name : userName(r.to)) + '</td><td>' + money(r.cash) + '</td><td>' + (r.method || '—') + '</td><td>' + r.by + '</td><td>' +
             (canRevComm(r) ? '<button class="mini" data-revcomm="' + r.id + '">تراجع عن الصرف</button>' : '') +
             (canRevClose(r) ? '<button class="mini" data-revclose="' + r.id + '">تراجع عن الإقفال</button>' : '') + '</td></tr>').join('') + '</table></div>'
@@ -3944,7 +3944,9 @@ document.addEventListener('click', async e => {
     db.custodies = db.custodies || [];
     // بلا شبكة يُبنى السجل محليًا؛ ومع الشبكة كُتب داخل المعاملة أصلاً
     const recId = r.cust ? r.cust.id : uidDoc();
-    if (!r.cust) db.custodies.unshift({ id: recId, no: 0, ts: now(), type: 'close', from: cid, to: me.id, by: me.name, orders: list.length, cash: cash, commission: comm, net: taken ? net : cash, taken: taken ? 1 : 0, method: method, orderIds: list.map(x => x.id), prev: prev });
+    // بلا شبكة: يُقفل بالرقم التالي المعروف على الجهاز ويُعلَّم مؤقتًا،
+    // ويُثبَّت من العدّاد قبل إنشائه على السيرفر (fbSettleCustodyNo)
+    if (!r.cust) db.custodies.unshift({ id: recId, no: topCustodyNo() + 1, prov: 1, ts: now(), type: 'close', from: cid, to: me.id, by: me.name, orders: list.length, cash: cash, commission: comm, net: taken ? net : cash, taken: taken ? 1 : 0, method: method, orderIds: list.map(x => x.id), prev: prev });
     if (!taken && comm > 0) {
       db.commLedger = db.commLedger || [];
       db.commLedger.unshift({ id: uidDoc(), ts: now(), courierId: cid, amount: comm, custodyId: recId, settled: 0 });
@@ -4156,7 +4158,7 @@ document.addEventListener('click', async e => {
     });
     rec.reversed = 1; rec.revTs = now(); rec.revBy = me.name;
     const revNo = nextPayNo();
-    db.pays.unshift({ id: revNo, no: revNo, ts: now(), by: me.name, byId: me.id, merchantId: rec.merchantId, kind: 'rev', of: rec.id,
+    db.pays.unshift({ id: uidDoc(), no: revNo, ts: now(), by: me.name, byId: me.id, merchantId: rec.merchantId, kind: 'rev', of: rec.id,
       orders: orders.map(x => x.id), count: orders.length, total: total, method: rec.method || PAY_METHODS[0], reversed: 0 });
     logAct('تراجع عن دفع مستحقات ' + userName(rec.merchantId) + ' — ' + money(total) + ' عن ' + cntOb(orders.length, 'شحنة واحدة', 'شحنتين', 'شحنات', 'شحنة'));
     notify(['manager'], 'تراجع عن دفع مستحقات ' + userName(rec.merchantId) + ': ' + money(total));
@@ -5623,11 +5625,45 @@ function fbPushNew(op) {
     () => fbNewSet(ref, data)
   );
 }
+// عهدة أُقفلت بلا شبكة: رقمها مؤقت. قبل إنشائها على السيرفر يُثبَّت من العدّاد في معاملة واحدة،
+// فيُحجز الرقم للجهاز (رفع العدّاد) ولا يتكرر مع جهاز آخر. ولو كان العدّاد قد تجاوزه تُؤخذ الأرقام التالية
+function fbSettleCustodyNo(op) {
+  const cref = FBX.db.doc('counters/' + companyId());
+  const mine = Number(op.data && op.data.no) || 0;
+  return FBX.db.runTransaction(tx => tx.get(cref).then(d => {
+    const cd = d.exists ? (d.data() || {}) : {};
+    const last = Math.max(1000, Number(cd.custody) || 0);
+    const keep = mine > last;
+    const no = keep ? mine : last + 1;
+    const bump = { custody: no };
+    if (!d.exists) bump.last = Number(cd.last) || 0;
+    tx.set(cref, bump, { merge: true });
+    return { no: no, keep: keep };
+  }), { maxAttempts: 8 }).then(r => {
+    op.data = Object.assign({}, op.data, { no: r.no, prov: 0 });
+    const row = (db.custodies || []).find(x => String(x.id) === String(op.id));
+    if (row) { row.no = r.no; row.prov = 0; }
+    save();
+    if (!r.keep) {
+      // الرقم المؤقت كان قد صُرف لعهدة أخرى: يُعرض الرقم الجديد على من أقفل، فلا يبقى رقم على الورق يخالف النظام
+      syncNote('هذه العهدة أُقفلت بلا شبكة برقم مؤقت، وقد أخذت رقمها النهائي ' + r.no + ' بعد الإرسال.', 0);
+      if (typeof uiToast === 'function') uiToast('العهدة أخذت الرقم ' + r.no + '.', 'info');
+    }
+    render();
+    return true;
+  }).catch(() => false);
+}
 // إرسال مستند واحد: لا يكتب فوق تغيير جهاز آخر، بل يدمج حقوله هو فقط
 function fbPushDoc(op) {
   const f = FBX.db;
   const ref = op.c === 'settings' ? f.doc('settings/main') : f.collection(op.c).doc(op.id);
   const key = op.c + '/' + op.id;
+  // عهدة برقم مؤقت: يُثبَّت رقمها أولًا، ثم تُكتب بمسارها العادي
+  if (!op.del && !op.base && op.c === 'custodies' && op.data && op.data.prov) {
+    // لم يُثبَّت الرقم (لا شبكة): تبقى العهدة مؤقتة في الطابور ولا تُكتب برقم مؤقت
+    return fbSettleCustodyNo(op).then(ok => ok ? fbPushDoc(op)
+      : Promise.reject(Object.assign(new Error('custody number pending'), { code: 'unavailable' })));
+  }
   // سجل الحركات يُضاف فقط ولا يُعدَّل، فلا يحتاج معاملة تقرأ المستند قبل الكتابة
   if (op.c === 'notifs' && !op.del) {
     const nrow = Object.assign({}, op.data, { v: (Number(op.data && op.data.v) || 0) + 1 });

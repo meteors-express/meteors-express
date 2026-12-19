@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.54';
+const BUILD = '2026-12-15.55';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -2128,7 +2128,7 @@ function detail(o) {
       : kv('تحصيل المندوب', o.cash ? 'استُلم من المندوب' : (o.state === 'تم التسليم' ? 'مع المندوب' : '—')) +
         kv('مستحقات التاجر', o.paid ? 'دُفعت' : (o.state === 'تم التسليم' ? 'مستحقة' : '—'))) +
     (isMer ? '' : kv('الفرع', brName(o.branchId) + (o.moveTo ? ' → ' + brName(o.moveTo) : ''))) +
-    kv('المندوب', o.courierId ? userName(o.courierId) : '—') +
+    (o.courierId ? (userName(o.courierId) !== '—' ? kv('المندوب', userName(o.courierId)) : '') : kv('المندوب', 'بدون مندوب')) +
     kv('اسم العميل', o.cust.name) +
     kv('هاتف العميل', '<a class="phonelink" href="tel:' + String(o.cust.phone || '').replace(/[^0-9+]/g, '') + '">' + o.cust.phone + '</a>' + phoneWarn(o.cust.phone)) +
     kv('هاتف ٢', o.cust.phone2 ? '<a class="phonelink" href="tel:' + String(o.cust.phone2).replace(/[^0-9+]/g, '') + '">' + o.cust.phone2 + '</a>' : '—') +
@@ -2956,7 +2956,9 @@ function page() {
     }
     case 'dayclose': {
       const dp = db.dayPick || now().slice(0, 10);
-      const d = dayStats(dp);
+      // بعد الإقفال: الشاشة تعرض أرقام السجل المقفول نفسه، مثل الورقة المطبوعة تمامًا
+      const recPre = dayCloseRec(dp);
+      const d = dayStats(recPre ? recPre.date : dp);
       const rec = d.rec;
       const bm = Object.keys(d.bm);
       h = '<div class="head"><h2>إقفال اليوم</h2><p>تثبيت أرقام اليوم ومطابقة الدرج، فلا تتغير بعدها</p>' +

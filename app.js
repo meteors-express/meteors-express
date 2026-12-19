@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.83';
+const BUILD = '2026-12-15.85';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -217,8 +217,8 @@ function inBranch(x) { return !branchScoped() || (!!x && x.branchId === me.branc
 function roleOrders() {
   const all = db.orders || [];
   if (!me) return all;
-  if (me.role === 'merchant') return all.filter(x => x.merchantId === me.id);
-  if (me.role === 'courier') return all.filter(x => x.courierId === me.id);
+  if (me.role === 'merchant') return all.filter(x => Number(x.merchantId) === Number(me.id));
+  if (me.role === 'courier') return all.filter(x => Number(x.courierId) === Number(me.id));
   if (me.role === 'sales') {
     const ids = myMerchants().map(m => m.id);
     return all.filter(x => ids.indexOf(x.merchantId) >= 0);
@@ -427,6 +427,15 @@ let me = null;
 let fbAuthDone = false, fbBusy = false, fbRetry = null;   // حالة استعادة الجلسة عند فتح الصفحة
 
 // ترقية قاعدة البيانات القديمة: القوائم التشغيلية وصلاحيات التاجر
+// هل هذه نسخة تجريبية بلا فايربيس؟ عليها وحدها تُضاف بيانات العرض
+function demoBuild() { return !FB_ONLINE; }
+// قوائم التجار والمندوبين والموظفين في نسخة متصلة: حسابات المستخدمين الحقيقية وحدها،
+// فلا يظهر اسم تجريبي أو صف محلي في أي قائمة تُختار منها
+function liveUsers() {
+  const list = db.users || [];
+  if (demoBuild()) return list;
+  return list.filter(function (u) { return !u.demo; });
+}
 function migrate() {
   let ch = false;
   db.settings = db.settings || {};
@@ -455,15 +464,15 @@ function migrate() {
   db.users.forEach(u => { if (!u.email && u.user) { u.email = u.user + '@meteors.local'; ch = true; } });
   if (!Array.isArray(db.edits)) { db.edits = []; ch = true; }
   // مندوبين مبيعات على قاعدة قديمة: نضيفهم مرة واحدة ونربط التجار
-  if (!FB_ONLINE && !db.users.some(u => u.role === 'sales')) {
-    db.users.push({ id: 6, name: 'أحمد سمير', user: 'ahmed', email: 'ahmed@meteors.local', pass: '1234', role: 'sales', branch: 1, on: true, phone: '01200000006', comm: { mode: 'percent', value: 2 } });
-    db.users.push({ id: 7, name: 'سارة فؤاد', user: 'sara', email: 'sara@meteors.local', pass: '1234', role: 'sales', branch: 1, on: true, phone: '01200000007', comm: { mode: 'fixed', value: 3 } });
+  if (demoBuild() && !db.users.some(u => u.role === 'sales')) {
+    db.users.push({ id: 6, name: 'أحمد سمير', user: 'ahmed', email: 'ahmed@meteors.local', pass: '1234', role: 'sales', branch: 1, on: true, phone: '01200000006', demo: 1, comm: { mode: 'percent', value: 2 } });
+    db.users.push({ id: 7, name: 'سارة فؤاد', user: 'sara', email: 'sara@meteors.local', pass: '1234', role: 'sales', branch: 1, on: true, phone: '01200000007', demo: 1, comm: { mode: 'fixed', value: 3 } });
     ch = true;
   }
   // خدمة العملاء على قاعدة قديمة
-  if (!FB_ONLINE && !db.users.some(u => u.role === 'cs')) {
+  if (demoBuild() && !db.users.some(u => u.role === 'cs')) {
     const nid = Math.max.apply(null, db.users.map(u => u.id).concat([0])) + 1;
-    db.users.push({ id: nid, name: 'منى عادل', user: 'mona', email: 'mona@meteors.local', pass: '1234', role: 'cs', branch: 1, on: true, phone: '01200000010' });
+    db.users.push({ id: nid, name: 'منى عادل', user: 'mona', email: 'mona@meteors.local', pass: '1234', role: 'cs', branch: 1, on: true, phone: '01200000010', demo: 1 });
     ch = true;
   }
   const firstSales = db.users.filter(u => u.role === 'sales')[0];
@@ -1196,7 +1205,7 @@ function stats() {
       ['مرتجع', mine.filter(x => x.state === 'مرتجع' || x.state === 'قيد المرتجع').length]];
     if (canFee()) it.push(['الباقي لك', money(due)]);
   } else if (me.role === 'courier') {
-    const mine = o.filter(x => x.courierId === me.id && !x.holder);
+    const mine = o.filter(x => Number(x.courierId) === Number(me.id) && !x.holder);
     const due = mine.filter(x => x.state === 'تم التسليم' && !x.cash).reduce((a, x) => a + collOf(x), 0);
     const ret = mine.filter(x => x.state === 'قيد المرتجع');
     it = [['شحناتي', mine.length], ['المطلوب تحصيله', money(due)],
@@ -1651,7 +1660,7 @@ function printWaybills(list) {
 function canPrintOrder(o) {
   if (!o) return false;
   if (me.role === 'merchant') return o.merchantId === me.id;
-  if (me.role === 'courier') return o.courierId === me.id;
+  if (me.role === 'courier') return Number(o.courierId) === Number(me.id);
   return can('orders.view');
 }
 function wbBar(extra) {
@@ -2388,7 +2397,7 @@ function page() {
       const ids = ms.map(m => m.id);
       const mine = o.filter(x => ids.indexOf(x.merchantId) >= 0);
       const month = now().slice(0, 7);
-      h = '<div class="head"><h2>تجاري</h2><p>' + (ms.length ? cnt(ms.length, 'تاجر', 'تاجرين', 'تجار') + ' في عهدتك' : 'لا يوجد تجار مسجلون لديك') + '</p></div>' +
+      h = '<div class="head"><h2>تجاري</h2><p>' + (ms.length ? cnt(ms.length, 'تاجر', 'تاجرين', 'تجار') + ' في عهدتك' : 'لا يوجد تجار مرتبطون بك بعد. يضيفهم المدير من شاشة المستخدمين.') + '</p></div>' +
         (ms.length ? ms.map(m => {
             const mo = mine.filter(x => x.merchantId === m.id);
             const mDel = mo.filter(x => x.state === 'تم التسليم');
@@ -2402,7 +2411,7 @@ function page() {
               '<p class="mono">آخر شحنة: ' + (last ? last.slice(0, 16) : '—') + '</p>' +
               '<div class="row"><button class="mini" data-smer="' + m.id + '">فتح شحناته</button>' +
               (m.phone ? '<a class="mini callbtn" href="tel:' + String(m.phone).replace(/[^0-9+]/g, '') + '">اتصل</a>' : '') + '</div></div>';
-          }).join('') : '<p class="empty">عند تسجيل الشركة للتجار لك ستجدهم هنا.</p>');
+          }).join('') : '<p class="empty">لا يوجد تجار مرتبطون بك بعد. يضيفهم المدير من شاشة المستخدمين.</p>');
       break;
     }
     case 'smer': {
@@ -2610,7 +2619,7 @@ function page() {
     case 'money': {
       const canRecon = can('money.recon');
       const canSettle = can('payout.batch');
-      const couriers = db.users.filter(u => u.role === 'courier');
+      const couriers = liveUsers().filter(u => u.role === 'courier');
       const holders = holdersWithCustody(o);
       const courierCash = couriers.reduce((a, u) => a + cashOf(courierOpen(u.id)), 0);
       const holderCash = holders.reduce((a, hd) => a + cashOf(hd.list), 0);
@@ -2630,7 +2639,7 @@ function page() {
       const commTaken = doneAll.filter(x => x.cash && x.commTaken).reduce((a, x) => a + (x.comm || 0), 0);
       const payableOf = mid => o.filter(x => x.merchantId === mid && dueOrder(x) && !x.paid && (x.state !== 'تم التسليم' || !(db.settings && db.settings.requireRemit) || x.cash));
       const dueOf = mid => payableOf(mid).reduce((a, x) => a + payNet(x), 0);
-      const merchants = db.users.filter(u => u.role === 'merchant');
+      const merchants = liveUsers().filter(u => u.role === 'merchant');
       const withDue = merchants.filter(u => dueOf(u.id) > 0);
       const pick = Number(db.settlePick) || (withDue[0] ? withDue[0].id : 0);
       const pickList = pick ? payableOf(pick) : [];
@@ -3242,7 +3251,7 @@ function page() {
             '<button class="mini" data-dellist="' + cur.id + '">حذف القائمة</button></div>' : '') +
           '<div class="head" style="margin-top:18px"><h2>ربط التجار بالقوائم</h2></div>' +
           '<div class="tablewrap"><table class="tb"><tr><th>التاجر</th><th>القائمة</th><th></th></tr>' +
-          db.users.filter(u => u.role === 'merchant').map(u => '<tr><td>' + u.name + '</td><td><select class="sel" data-mlist="' + u.id + '">' +
+          liveUsers().filter(u => u.role === 'merchant').map(u => '<tr><td>' + u.name + '</td><td><select class="sel" data-mlist="' + u.id + '">' +
             '<option value="0">بدون قائمة</option>' + lists.map(l => '<option value="' + l.id + '"' + (u.priceList === l.id ? ' selected' : '') + '>' + l.name + '</option>').join('') + '</select></td>' +
             '<td><button class="mini" data-assignlist="' + u.id + '">حفظ</button></td></tr>').join('') + '</table></div>'
           : '<p class="empty">لا توجد قوائم أسعار بعد. أضف قائمة وابدأ تسعير المحافظات.</p>');
@@ -3381,6 +3390,7 @@ function page() {
     case 'mpick': {
       const mine = db.pickups.filter(p => p.merchantId === me.id);
       h = '<div class="head"><h2>طلب استلام</h2><p>سنرسل مندوبًا للاستلام منك</p></div>' +
+        (db.lastPickup ? '<div class="alert ok" id="pickupDone" style="background:#1c5c3a;color:#fff;padding:12px 14px;border-radius:8px;font-weight:600">تم إرسال طلب الاستلام. سيصلك مندوب.</div>' : '') +
         '<form class="form" id="pf"><label class="wide">ملاحظة (عدد الشحنات أو العنوان)<input name="note" required></label>' +
         '<button class="main-btn" type="submit">اطلب استلامًا</button></form>' +
         (mine.length ? '<div class="tablewrap" style="margin-top:14px"><table class="tb"><tr><th>ملاحظة</th><th>الوقت</th><th>الحالة</th></tr>' +
@@ -3417,7 +3427,10 @@ function page() {
       const due = done.filter(x => !x.paid).reduce((a, x) => a + payNet(x), 0);
       const rets = o.filter(x => x.merchantId === me.id && (x.state === 'مرتجع' || x.state === 'قيد المرتجع'));
       const myPays = (db.pays || []).filter(p => p.merchantId === me.id);
+      const undel = o.filter(x => x.merchantId === me.id && ['مرفوع', 'في المخزن', 'قيد التوصيل', 'قيد المرتجع'].indexOf(x.state) >= 0).length;
       h = '<div class="head"><h2>الحسابات</h2><p>' + (canFee() ? 'أموالك لدى الشركة، بالتفصيل' : 'ما تم تحصيله من شحناتك وما دُفع لك') + '</p>' +
+        '<p class="hint">الكشف يعرض الشحنات المسلَّمة وحدها، لأن المستحقات لا تُحسب قبل التسليم.</p>' +
+        (undel ? '<p class="hint">لديك ' + cnt(undel, 'شحنة واحدة لم تُسلَّم', 'شحنتان لم تُسلَّما', 'شحنات لم تُسلَّم') + ' بعد، ولا تدخل في هذا الكشف حتى تُسلَّم.</p>' : '') +
         '<div class="filters dfilters"><label>من ' + dateField('stmtFrom', db.stmtFrom) + '</label>' +
         '<label>لـ ' + dateField('stmtTo', db.stmtTo) + '</label>' +
         '<button class="mini" data-printstmt="' + me.id + '">طباعة كشف الحساب</button></div></div>' +
@@ -3441,10 +3454,13 @@ function page() {
       break;
     }
     case 'cdash': {
-      const mine = o.filter(x => x.courierId === me.id && !x.holder);
+      const mine = o.filter(x => Number(x.courierId) === Number(me.id) && !x.holder);
       const today = now().slice(0, 10);
       let todayList = mine.filter(x => x.hist.some(h => dayOf(h.ts) === today));
       let openList = courierOpen(me.id);
+      // أي شحنة تحمل معرّفه ولم تُسلَّم ولم تُقفل تظهر له، ولو لم تُحدَّث حالتها بعد
+      const stray = mine.filter(x => openList.indexOf(x) < 0 && x.state !== 'تم التسليم' && x.state !== 'مرتجع' && x.state !== 'قيد المرتجع');
+      if (stray.length) { todayList = todayList.concat(stray.filter(x => todayList.indexOf(x) < 0)); openList = openList.concat(stray); }
       let myRets = mine.filter(x => x.state === 'قيد المرتجع');
       const held = mine.filter(x => x.state === 'تم التسليم' && !x.cash).reduce((a, x) => a + collOf(x), 0);
       const card = x => '<div class="card"><h3>' + code(x) + ' — ' + x.cust.name + '</h3>' +
@@ -3875,6 +3891,8 @@ document.addEventListener('click', async e => {
     if (!id) return;
     x.courierId = id;
     x.courierPhone = (db.users.find(u => u.id === id) || {}).phone || '';
+    // الشحنة التي تُسلَّم لمندوب تصبح «قيد التوصيل»، وإلا بقيت في المخزن ولم تظهر في قائمته
+    if (x.state === 'مرفوع' || x.state === 'في المخزن') x.state = 'قيد التوصيل';
     x.hist.push({ ts: now(), by: me.name, text: 'تم تعيين مندوب: ' + userName(id) });
     logAct('عيّن مندوب ' + userName(id) + ' على ' + code(x));
     notify(['manager', 'staff', 'courier'], 'الشحنة ' + code(x) + ' تم تعيينها للمندوب ' + userName(id), [id]);
@@ -3945,13 +3963,14 @@ document.addEventListener('click', async e => {
     if (!can('orders.batch')) return;
     const selEl = document.querySelector('#batchCourier');
     const cid = Number(selEl && selEl.value);
-    const cu = db.users.find(u => u.id === cid);
+    // مقارنة رقمية: معرّف المندوب قد يصل من الخادم نصًا، والمقارنة الصارمة تُفشل التوزيع
+    const cu = db.users.find(u => Number(u.id) === Number(cid));
     if (!cu) { alert('اختر المندوب أولًا.'); return; }
     const ids = [];
     document.querySelectorAll('[data-pick]:checked').forEach(el => ids.push(Number(el.dataset.pick)));
     const list = ids.map(id => db.orders.find(x => x.id === id)).filter(x => x && x.state === 'في المخزن');
     if (!list.length) { alert('حدّد شحنة واحدة على الأقل من شحنات المستودع.'); return; }
-    const openNow = db.orders.filter(x => x.courierId === cid && (x.state === 'قيد التوصيل' || x.state === 'قيد المرتجع')).length;
+    const openNow = db.orders.filter(x => Number(x.courierId) === Number(cid) && (x.state === 'قيد التوصيل' || x.state === 'قيد المرتجع')).length;
     if (!(await uiConfirm('تسلّم ' + cnt(list.length, 'شحنة واحدة', 'شحنتين', 'شحنات') + ' لـ ' + cu.name + '؟ معه الآن ' + openNow + ' مفتوحة.'))) return;
     list.forEach(x => {
       x.courierId = cid; x.state = 'قيد التوصيل';
@@ -5156,6 +5175,7 @@ onSubmit(async e => {
     const mid = Number(me.id);
     if (!mid) { alert('تعذّر تحديد رقم حسابك. أعد تحميل الصفحة ثم أعد المحاولة.'); return; }
     db.pickups.unshift({ id: uidDoc(), merchantId: mid, note: String(f.get('note') || ''), ts: now(), status: 'new', courierId: 0 });
+    db.lastPickup = db.pickups[0].ts;
     try {
       const row = db.pickups[0];
       console.info('طلب استلام: merchantId=' + row.merchantId + ' (' + typeof row.merchantId + ') · me.id=' + me.id + ' (' + typeof me.id + ') · أنا=' + me.name + ' · الحقول=' + JSON.stringify(row));
@@ -5547,7 +5567,9 @@ if (FB_DEMO) FBX = null;
 const FB_APP_ROLE = { owner: 'manager', manager: 'manager', accountant: 'staff', warehouse: 'staff', courier: 'courier', sales: 'sales', cs: 'cs', merchant: 'merchant' };
 const FB_ROLE_LABEL = { manager: 'مدير', accountant: 'محاسب', warehouse: 'موظف مخزن', courier: 'مندوب', sales: 'مندوب مبيعات', cs: 'خدمة العملاء', merchant: 'تاجر' };
 const FB_PERMS = {
-  accountant: ['orders.view', 'report.view', 'money.recon', 'history.view', 'audit.view'],
+  // المحاسب: يرى المال ويتصرف فيه — يدفع للتاجر، ويقفل عهدة المندوب، ويؤكد استلام التحصيل
+  accountant: ['orders.view', 'report.view', 'money.recon', 'history.view', 'audit.view',
+    'payout.pay', 'payout.batch', 'custody.close', 'cash.confirm', 'comm.pay'],
   warehouse: ['orders.view', 'orders.create', 'orders.edit', 'orders.state', 'orders.assign', 'orders.batch', 'returns.handle', 'orders.note', 'orders.follow', 'report.view'],
   courier: [],
   merchant: MPERMS_DEFAULT.slice(),
@@ -6738,6 +6760,8 @@ function fbCheckSelf() {
 window.addEventListener('pagehide', () => { if (FB_ONLINE) { fbPersistNow(); fbQueue(true); } });
 async function fbLoadAll() {
   const f = FBX.db, uid = FBX.user.uid, role = me.fbRole;
+  // صفوف العرض التجريبية تُزال من الذاكرة المحلية بعد الاتصال، فلا تُكتب إلى الشركة
+  if (db && Array.isArray(db.users)) db.users = db.users.filter(u => !u.demo);
   const grab = async (name) => {
     // مستند المستخدم قُرئ بالفعل في فحص الجلسة، فلا نقرأه مرة ثانية
     if (name === 'users' && !FB_BACKOFFICE[role] && FBX.selfDoc) return [FBX.selfDoc];

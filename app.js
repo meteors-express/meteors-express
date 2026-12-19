@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.58';
+const BUILD = '2026-12-15.60';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -488,7 +488,12 @@ function unsentNow() {
   if (FBX && FBX.busy) return true;
   try { return outboxCount() > 0; } catch (e) { return false; }
 }
-function uid() { return db.seq++; }
+function uid() {
+  const n = db.seq++;
+  // نعلّم الرقم كسجل جديد أنشأناه، فلا يُخلط بينه وبين تعديل فُقدت لقطته
+  try { if (typeof FBX !== 'undefined' && FBX) { FBX.newIds = FBX.newIds || {}; FBX.newIds[String(n)] = 1; } } catch (e) { }
+  return n;
+}
 function brName(id) { const b = db.branches.find(x => x.id === id); return b ? b.name : '—'; }
 function userName(id) {
   const u = db.users.find(x => x.id === Number(id));
@@ -4545,7 +4550,12 @@ document.addEventListener('submit', async e => {
     };
     if (!FB_ONLINE || !FBX) { done(numsLocal(1)); return; }
     if (btn) { btn.disabled = true; btn.textContent = 'جارٍ الحفظ…'; }
-    fbCreateOrders([draft]).then(nums => { done(nums); })
+    // تشخيص: كل إرسال يُطبع برقمه، ونتيجته، حتى يُعرف الإرسال الذي لم يُنتج طلبًا
+    try { console.info('إنشاء بوليصة: بدأ ' + draft.id + ' · merchantId=' + merchantId + ' · من ' + (me && me.name)); } catch (e2) { }
+    fbCreateOrders([draft]).then(nums => {
+      try { console.info('إنشاء بوليصة: نجح ' + draft.id + ' · أرقام=' + JSON.stringify(nums)); } catch (e2) { }
+      done(nums);
+    })
       .catch(err => {
         console.warn('create order', (err && (err.code || err.message)) || err);
         fail('لم يُحفظ الطلب. توقف الاتصال أو الخدمة — بياناتك ما زالت في النموذج، اضغط «حاول مرة أخرى».');
@@ -5508,10 +5518,10 @@ function fbDiff() {
     const rows = c === 'directory' ? fbDirRows() : (db[c] || []);
     rows.forEach(x => {
       const id = fbKey(c, x);
-      if (cur[id] !== old[id]) ops.push({ c: c, id: id, u: (me && me.uid) || '', base: old[id] ? JSON.parse(old[id]) : null, ver: FBX.ver[c + '/' + id] || 0, data: JSON.parse(cur[id]) });
+      if (cur[id] !== old[id] && cur[id] != null) ops.push({ c: c, id: id, u: (me && me.uid) || '', base: old[id] ? JSON.parse(old[id]) : null, ver: FBX.ver[c + '/' + id] || 0, data: JSON.parse(cur[id]) });
     });
     if (c !== 'directory') Object.keys(old).forEach(id => {
-      if (!cur[id]) ops.push({ c: c, id: id, u: (me && me.uid) || '', base: JSON.parse(old[id]), ver: FBX.ver[c + '/' + id] || 0, del: 1 });
+      if (!cur[id] && old[id] != null) ops.push({ c: c, id: id, u: (me && me.uid) || '', base: JSON.parse(old[id]), ver: FBX.ver[c + '/' + id] || 0, del: 1 });
     });
   });
   if (snap.settings !== FBX.snap.settings) {
@@ -5574,7 +5584,12 @@ function fbPushDoc(op) {
     if (op.c === 'pays' && server && !op.base) return { conflict: true };
     // إنشاء برقم صرفه جهاز آخر من قبل: المستند موجود، فلو كتبنا عليه صار تعديلًا
     // قد لا يملك صاحبه صلاحيته. نأخذ رقمًا جديدًا بدل أن يُفقد السجل بصمت.
-    if (server && !op.base && op.c !== 'settings') return { conflict: true, taken: true };
+    if (server && !op.base && op.c !== 'settings') {
+      // سجل أنشأناه نحن ووجده الخادم موجودًا: رقم مستخدم، نأخذ رقمًا جديدًا
+      if (FBX.newIds && FBX.newIds[String(op.id)]) return { conflict: true, taken: true };
+      // وإلا فهذا تعديل فقدنا لقطته: تعارض نسخة، لا كتابة فوق المحفوظ
+      return { conflict: true, lostBase: true };
+    }
     let out = op.data, didMerge = false;
     if (server && serverV !== baseV) {
       // جهاز آخر عدّل نفس المستند: نأخذ من تغييرنا الحقول التي غيّرها هذا المستخدم فقط
@@ -5621,6 +5636,7 @@ async function fbFlush() {
         done.push(op);
         if (r && r.merged) merged.push(op);
         if (r && r.taken) { renumberRow(op); done.push(op); continue; }
+        if (r && r.lostBase) { await refusedWrite(op, null, true); done.push(op); continue; }
         if (r && r.conflict && op.del) {
           // السجل تغيّر على جهاز آخر: لا يُحذف بلا مراجعة، ويُعرض ذلك للفاعل
           await refusedDelete(op, null); done.push(op); continue;
@@ -5632,6 +5648,7 @@ async function fbFlush() {
         }
         if (r && r.conflict) failed.push(op);
         else if (op.del) { afterDelete(op); delete FBX.snap[op.c][op.id]; }
+        if (FBX.newIds && FBX.newIds[String(op.id)]) delete FBX.newIds[String(op.id)];
         else if (op.c === 'settings') FBX.snap.settings = JSON.stringify(op.data);
         else FBX.snap[op.c][op.id] = JSON.stringify(op.data);
       } catch (e) {
@@ -5653,7 +5670,7 @@ async function fbFlush() {
     });
     if (merged.length) { save(); render(); }
     // أي تعديل وصل السيرفر: نحدّث الشاشة من مصدرها بدل انتظار التحديث الدوري
-    if (done.length) { if (!outboxCount()) { FBX.unsaved = false; } fbTouchRefresh(); }
+    if (done.length) { FBX.unsaved = outboxCount() > 0; fbTouchRefresh(); }
     if (failed.length) {
       FBX.retryN = Math.min((FBX.retryN || 0) + 1, 6);
       const wait = [2000, 5000, 15000, 30000, 60000, 120000][FBX.retryN - 1];
@@ -5795,7 +5812,14 @@ function refusedWrite(op, err, force) {
   if (!force && c.indexOf('permission-denied') < 0 && c.indexOf('invalid-argument') < 0) return Promise.resolve(false);
   const row = op.data || op.base || {};
   const isOrder = op.c === 'orders';
-  const label = isOrder ? 'الشحنة ' + code(row) : (op.c === 'users' ? 'المستخدم «' + String(row.name || '') + '»' : 'السجل');
+  const label = isOrder ? 'الشحنة ' + code(row)
+    : op.c === 'users' ? 'المستخدم «' + String(row.name || '') + '»'
+      : op.c === 'pickups' ? 'طلب الاستلام'
+        : op.c === 'edits' ? 'طلب التعديل'
+          : op.c === 'notifs' ? 'الإشعار'
+            : op.c === 'pays' ? 'إيصال الدفع'
+              : op.c === 'custodies' ? 'العهدة'
+                : 'السجل';
   let hasDraft = false;
   if (isOrder && op.base && op.data && !op.del) {
     const draft = {};
@@ -5824,6 +5848,15 @@ function refusedWrite(op, err, force) {
       } else if (i >= 0) {
         db.orders.splice(i, 1); delete FBX.snap.orders[String(op.id)];
       }
+    } else if (op.c !== 'settings') {
+      // أي مجموعة أخرى: الصف يعود لنسخة الخادم كما هي، فلا تظن الشاشة أن تعديلك حُفظ
+      const rows = db[op.c] || (db[op.c] = []);
+      const i = rows.findIndex(x => String(fbKey(op.c, x)) === String(op.id));
+      if (server) {
+        const back = Object.assign({ id: Number(op.id) || op.id }, server);
+        if (i >= 0) rows[i] = Object.assign({}, rows[i], back); else rows.push(back);
+        if (FBX.snap[op.c]) FBX.snap[op.c][op.id] = JSON.stringify(fbDoc(op.c, rows[i >= 0 ? i : rows.length - 1]));
+      } else if (i >= 0) { rows.splice(i, 1); if (FBX.snap[op.c]) delete FBX.snap[op.c][op.id]; }
     } else if (op.c === 'users') {
       const i = (db.users || []).findIndex(x => String(x.id) === String(op.id));
       if (server) {
@@ -5834,9 +5867,12 @@ function refusedWrite(op, err, force) {
       } else if (i >= 0) { db.users.splice(i, 1); delete FBX.snap.users[String(op.id)]; }
     }
     save();
-    if (denied) {
+    // «جهاز آخر عدّله» تُقال فقط إذا كانت نسخة الخادم تختلف فعلًا عن التي بنينا عليها
+    const realConflict = !denied && !!server && !!op.base && JSON.stringify(server) !== JSON.stringify(op.base);
+    if (denied || !realConflict) {
       notify(['manager', 'staff'], 'لم يُحفظ تعديل على ' + label + ': الخادم رفض الحفظ. لم يتغيّر شيء.');
-      syncNote('لم يُحفظ تعديلك على ' + label + ' لأن الخادم رفض الحفظ (صلاحية أو حالة السجل).' + (hasDraft ? ' ما كتبته محفوظ ويمكنك استعادته بعد المراجعة.' : ''), hasDraft ? op.id : 0);
+      syncNote('لم يُحفظ تعديلك على ' + label + (denied ? ' لأن الخادم رفض الحفظ (صلاحية أو حالة السجل).' : ' ولم يتغيّر شيء.') +
+        (hasDraft ? ' ما كتبته محفوظ ويمكنك استعادته بعد المراجعة.' : ''), hasDraft ? op.id : 0);
     } else {
       notify(['manager', 'staff', 'merchant', 'courier'], 'رُفض حفظ تعديل على ' + label + ' لأن جهازًا آخر عدّله — عُرضت النسخة المحفوظة على السيرفر');
       syncNote(isOrder ? 'هذه الشحنة تغيّرت على السيرفر، وعُرضت لك حالتها المحفوظة.' + (hasDraft ? ' تعديلك لم يُحفظ، ويمكنك استعادة ما كتبته ومراجعته قبل إعادة الإرسال.' : '')

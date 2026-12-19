@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.97';
+const BUILD = '2026-12-16.101';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -2138,6 +2138,8 @@ function logAct(text) {
   const atNow = (typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.FieldValue)
     ? firebase.firestore.FieldValue.serverTimestamp() : null;
   db.audit.unshift({ id: uidDoc(), at: atNow, ts: now(), by: me.name, rk: (me && me.fbRole) || 'warehouse', role: ROLE[me.role], text: text });
+  // السطر يُرسل بنفسه: قد يُكتب بعد انتهاء إرسال الحركة، فلا حركة تُقلعه
+  if (FB_ONLINE && FBX) { try { fbQueue(); } catch (e) { } }
   if (db.audit.length > 400) db.audit.length = 400;
 }
 // الصلاحيات المعروضة لكل دور: ما يعمل فعلًا في شاشاته فقط
@@ -2244,7 +2246,7 @@ function closeFollow(o, note) {
   o.followDone = { by: me.name, role: ROLE[me.role], ts: now(), note: String(note || '') };
   delete o.needFollow;
   o.hist.push({ ts: now(), by: me.name, text: 'متابعة أُغلقت' + (note ? ': ' + note : '') });
-  logAct('قفل طلب متابعة على ' + code(o) + (note ? ': ' + note : ''));
+  logSaved('orders/' + o.id, 'قفل طلب متابعة على ' + code(o) + (note ? ': ' + note : ''));
   notify(['manager', 'staff', 'cs', 'sales'], 'متابعة ' + code(o) + ' أُغلقت' + (note ? ' — ' + note : '') + ' (من ' + me.name + ')', f.byId ? [f.byId] : null);
 }
 
@@ -3947,7 +3949,7 @@ document.addEventListener('click', async e => {
     if (!p || (p.status || 'new') === 'done' || p.status === 'canceled') return;
     if (!(await uiConfirm('إلغاء طلب الاستلام من ' + userName(p.merchantId) + '؟\n\nسيظل في السجل بحالة «ملغي»، ويُبلَّغ التاجر.'))) return;
     p.status = 'canceled'; p.canceled = { ts: now(), by: me.name };
-    logAct('ألغى طلب استلام ' + userName(p.merchantId));
+    logSaved('pickups/' + p.id, 'ألغى طلب استلام ' + userName(p.merchantId));
     notify(['merchant'], 'أُلغي طلب الاستلام الخاص بك', [p.merchantId]);
     render(); return;
   }
@@ -3981,7 +3983,7 @@ document.addEventListener('click', async e => {
     // الشحنة التي تُسلَّم لمندوب تصبح «قيد التوصيل»، وإلا بقيت في المخزن ولم تظهر في قائمته
     if (x.state === 'مرفوع' || x.state === 'في المخزن') x.state = 'قيد التوصيل';
     x.hist.push({ ts: now(), by: me.name, text: 'تم تعيين مندوب: ' + userName(id) });
-    logAct('عيّن مندوب ' + userName(id) + ' على ' + code(x));
+    logSaved('orders/' + x.id, 'عيّن مندوب ' + userName(id) + ' على ' + code(x));
     notify(['manager', 'staff', 'courier'], 'الشحنة ' + code(x) + ' تم تعيينها للمندوب ' + userName(id), [id]);
     render(); return;
   }
@@ -4043,7 +4045,7 @@ document.addEventListener('click', async e => {
       notify(['merchant'], 'شحنتك ' + code(x) + ' وصلت المخزن', [x.merchantId]);
     });
     db.lastRecv = list.map(x => x.id);
-    logAct('استلم دفعة ' + cnt(list.length, 'شحنة واحدة', 'شحنتين', 'شحنات') + ': ' + list.slice(0, 5).map(code).join('، ') + (list.length > 5 ? ' و' + (list.length - 5) + ' أخرى' : ''));
+    logSaved(list.map(function (o) { return 'orders/' + o.id; }), 'استلم دفعة ' + cnt(list.length, 'شحنة واحدة', 'شحنتين', 'شحنات') + ': ' + list.slice(0, 5).map(code).join('، ') + (list.length > 5 ? ' و' + (list.length - 5) + ' أخرى' : ''));
     render(); return;
   }
   if (t = e.target.closest('[data-sendall]')) {
@@ -4066,7 +4068,7 @@ document.addEventListener('click', async e => {
     notify(['courier'], 'معك ' + cnt(list.length, 'شحنة واحدة', 'شحنتين', 'شحنات') + ' جديدة من المكتب', [cid]);
     notify(['manager'], 'المكتب سلّم ' + cnt(list.length, 'شحنة واحدة', 'شحنتين', 'شحنات') + ' للمندوب ' + cu.name);
     db.lastSend = list.map(x => x.id);
-    logAct('سلّم دفعة ' + cnt(list.length, 'شحنة واحدة', 'شحنتين', 'شحنات') + ' للمندوب ' + cu.name + ': ' + list.slice(0, 5).map(code).join('، '));
+    logSaved(list.map(function (o) { return 'orders/' + o.id; }), 'سلّم دفعة ' + cnt(list.length, 'شحنة واحدة', 'شحنتين', 'شحنات') + ' للمندوب ' + cu.name + ': ' + list.slice(0, 5).map(code).join('، '));
     render(); return;
   }
   if (t = e.target.closest('[data-approve]')) {
@@ -4084,7 +4086,7 @@ document.addEventListener('click', async e => {
     });
     pe.status = 'approved'; pe.decidedTs = now(); pe.decidedBy = me.name;
     x.hist.push({ ts: now(), by: me.name, text: 'موافقة على تعديل التاجر — ' + pe.fields.map(editLine).join(' | ') });
-    logAct('وافق على تعديل التاجر على ' + code(x) + ': ' + pe.fields.map(editLine).join(' | '));
+    logSaved('orders/' + x.id, 'وافق على تعديل التاجر على ' + code(x) + ': ' + pe.fields.map(editLine).join(' | '));
     notify(['merchant'], 'تعديلك على ' + code(x) + ' تمت الموافقة عليه وتنفيذه', [pe.merchantId]);
     render(); return;
   }
@@ -4299,7 +4301,7 @@ document.addEventListener('click', async e => {
     if (s !== x.state) {
       x.state = s;
       x.hist.push({ ts: now(), by: me.name, text: 'الحالة أصبحت ' + s });
-      logAct('غيّر حالة ' + code(x) + ' لـ ' + s);
+      logSaved('orders/' + x.id, 'غيّر حالة ' + code(x) + ' لـ ' + s);
       const outNow = (s === 'قيد التوصيل' && x.courierId);
       notify(['manager', 'staff', 'merchant'],
         outNow
@@ -4321,7 +4323,7 @@ document.addEventListener('click', async e => {
     if (!x || !x.hist.length) return;
     const last = x.hist[x.hist.length - 1];
     if (!(await uiConfirm('تحذف آخر حركة في ' + code(x) + '؟\n\n«' + last.text + '»\n\nحالة الطلب نفسها لن تتغير، لكن تاريخ آخر حركة سيتغير.'))) return;
-    x.hist.pop(); logAct('حذف حركة من ' + code(x) + ': ' + last.text); render(); return;
+    x.hist.pop(); logSaved('orders/' + x.id, 'حذف حركة من ' + code(x) + ': ' + last.text); render(); return;
   }
   if (t = e.target.closest('[data-lostopen]')) {
     if (!can('orders.state')) return;
@@ -4342,7 +4344,7 @@ document.addEventListener('click', async e => {
     if (!(await uiConfirm('تحذف الطلب ' + code(x) + ' نهائيًا؟' +
       (hasMoney ? '\n\nهذا الطلب به تحصيل ' + money(collOf(x)) + (x.paid ? ' ودُفع للتاجر' : '') +
         ' — إذا حذفته فسيخرج من كل الحسابات والكشوف، ولا يمكن التراجع.' : '')))) return;
-    logAct('حذف الطلب ' + code(x) + (hasMoney ? ' — كان به تحصيل ' + money(collOf(x)) : ''));
+    logSaved('orders/' + x.id, 'حذف الطلب ' + code(x) + (hasMoney ? ' — كان به تحصيل ' + money(collOf(x)) : ''));
     db.orders = db.orders.filter(v => v.id != x.id);
     db.view = 'ship'; render(); return;
   }
@@ -4403,9 +4405,10 @@ document.addEventListener('click', async e => {
     });
     rec.reversed = 1; rec.revTs = now(); rec.revBy = me.name;
     const revNo = nextPayNo();
-    db.pays.unshift({ id: uidDoc(), no: revNo, ts: now(), by: me.name, byId: me.id, merchantId: rec.merchantId, kind: 'rev', of: rec.id,
-      orders: orders.map(x => x.id), count: orders.length, total: total, method: rec.method || PAY_METHODS[0], reversed: 0 });
-    logAct('تراجع عن دفع مستحقات ' + userName(rec.merchantId) + ' — ' + money(total) + ' عن ' + cntOb(orders.length, 'شحنة واحدة', 'شحنتين', 'شحنات', 'شحنة'));
+    const revPayRow = { id: uidDoc(), no: revNo, ts: now(), by: me.name, byId: me.id, merchantId: rec.merchantId, kind: 'rev', of: rec.id,
+      orders: orders.map(x => x.id), count: orders.length, total: total, method: rec.method || PAY_METHODS[0], reversed: 0 };
+    db.pays.unshift(revPayRow);
+    logSaved('pays/' + revPayRow.id, 'تراجع عن دفع مستحقات ' + userName(rec.merchantId) + ' — ' + money(total) + ' عن ' + cntOb(orders.length, 'شحنة واحدة', 'شحنتين', 'شحنات', 'شحنة'));
     notify(['manager'], 'تراجع عن دفع مستحقات ' + userName(rec.merchantId) + ': ' + money(total));
     render(); return;
   }
@@ -4420,8 +4423,9 @@ document.addEventListener('click', async e => {
     if (!(await uiConfirm('تراجع عن صرف عمولة ' + money(sum) + ' لـ ' + userName(rec.from) + '؟ ستعود مستحقة له.'))) return;
     rows.forEach(e => { e.void = 1; });
     rec.reversed = 1; rec.revTs = now(); rec.revBy = me.name;
-    db.custodies.unshift({ id: uidDoc(), ts: now(), type: 'commission-rev', of: rec.id, from: rec.from, to: me.id, by: me.name, orders: 0, cash: sum, commission: sum, net: 0, taken: 1 });
-    logAct('تراجع عن صرف عمولة ' + userName(rec.from) + ' — ' + money(sum));
+    const revCommRow = { id: uidDoc(), ts: now(), type: 'commission-rev', of: rec.id, from: rec.from, to: me.id, by: me.name, orders: 0, cash: sum, commission: sum, net: 0, taken: 1 };
+    db.custodies.unshift(revCommRow);
+    logSaved('custodies/' + revCommRow.id, 'تراجع عن صرف عمولة ' + userName(rec.from) + ' — ' + money(sum));
     notify(['manager', 'courier'], 'تراجع عن صرف عمولة ' + userName(rec.from) + ': ' + money(sum), [rec.from]);
     render(); return;
   }
@@ -4448,8 +4452,9 @@ document.addEventListener('click', async e => {
     });
     (db.commLedger || []).forEach(e => { if (e.custodyId === rec.id && !e.settled) e.void = 1; });
     rec.reversed = 1; rec.revTs = now(); rec.revBy = me.name;
-    db.custodies.unshift({ id: uidDoc(), ts: now(), type: 'close-rev', of: rec.id, from: rec.to, to: rec.from, by: me.name, orders: orders.length, cash: rec.cash, commission: rec.commission, net: 0, taken: rec.taken || 0 });
-    logAct('تراجع عن إقفال عهدة ' + userName(rec.from) + ' — ' + cnt(orders.length, 'شحنة واحدة', 'شحنتان', 'شحنات') + '، ' + money(rec.cash));
+    const revCustRow = { id: uidDoc(), ts: now(), type: 'close-rev', of: rec.id, from: rec.to, to: rec.from, by: me.name, orders: orders.length, cash: rec.cash, commission: rec.commission, net: 0, taken: rec.taken || 0 };
+    db.custodies.unshift(revCustRow);
+    logSaved('custodies/' + revCustRow.id, 'تراجع عن إقفال عهدة ' + userName(rec.from) + ' — ' + cnt(orders.length, 'شحنة واحدة', 'شحنتان', 'شحنات') + '، ' + money(rec.cash));
     notify(['manager'], 'تراجع عن إقفال عهدة ' + userName(rec.from) + ': ' + cnt(orders.length, 'شحنة واحدة', 'شحنتان', 'شحنات'));
     render(); return;
   }
@@ -4461,7 +4466,7 @@ document.addEventListener('click', async e => {
     const rFee = Math.max(0, Number((db.settings && db.settings.retFee) || 0));
     if (rFee > 0) x.retFee = rFee;
     x.hist.push({ ts: now(), by: me.name, text: 'وصل المرتجع إلى مخزن المرتجعات' + (rFee > 0 ? ' · شحن مرتجع ' + money(rFee) : '') });
-    logAct('استلم مرتجع ' + code(x) + ' في المخزن');
+    logSaved('orders/' + x.id, 'استلم مرتجع ' + code(x) + ' في المخزن');
     notify(['manager', 'staff', 'merchant'], 'مرتجع ' + code(x) + ' وصل إلى المخزن', [x.merchantId]);
     render(); return;
   }
@@ -4476,7 +4481,7 @@ document.addEventListener('click', async e => {
     if (!(await uiConfirm('تسليم المرتجع ' + code(x) + ' إلى ' + cu.name + ' ليوصّله إلى ' + userName(x.merchantId) + '؟'))) return;
     x.retCourier = cid;
     x.hist.push({ ts: now(), by: me.name, text: 'المرتجع أُسند إلى ' + cu.name + ' لتسليمه للتاجر' });
-    logAct('أسند مرتجعًا ' + code(x) + ' إلى ' + cu.name + ' للتسليم للتاجر');
+    logSaved('orders/' + x.id, 'أسند مرتجعًا ' + code(x) + ' إلى ' + cu.name + ' للتسليم للتاجر');
     notify(['manager', 'staff', 'courier', 'merchant'], 'مرتجع ' + code(x) + ' مع ' + cu.name + ' ليوصّله إلى التاجر', [x.merchantId, cid]);
     render(); return;
   }
@@ -4488,7 +4493,7 @@ document.addEventListener('click', async e => {
     if (!(await uiConfirm('إلغاء إسناد المرتجع ' + code(x) + ' إلى ' + cu + '؟'))) return;
     x.hist.push({ ts: now(), by: me.name, text: 'أُلغي إسناد المرتجع إلى ' + cu });
     x.retCourier = 0;
-    logAct('ألغى إسناد مرتجع ' + code(x) + ' إلى ' + cu);
+    logSaved('orders/' + x.id, 'ألغى إسناد مرتجع ' + code(x) + ' إلى ' + cu);
     render(); return;
   }
   if (t = e.target.closest('[data-rettomerchant]')) {
@@ -4498,7 +4503,7 @@ document.addEventListener('click', async e => {
     if (!(await uiConfirm('تأكيد تسليم المرتجع ' + code(x) + ' إلى ' + userName(x.merchantId) + '؟'))) return;
     x.toMerchant = 1; x.retCourier = 0;
     x.hist.push({ ts: now(), by: me.name, text: 'المرتجع سُلّم للتاجر' });
-    logAct('سلّم مرتجعًا ' + code(x) + ' للتاجر ' + userName(x.merchantId));
+    logSaved('orders/' + x.id, 'سلّم مرتجعًا ' + code(x) + ' للتاجر ' + userName(x.merchantId));
     notify(['manager', 'staff', 'merchant'], 'مرتجع ' + code(x) + ' وصل إلى التاجر', [x.merchantId]);
     render(); return;
   }
@@ -4746,7 +4751,7 @@ document.addEventListener('click', async e => {
     const reason = (sel && sel.value) || attReasons()[0];
     x.attempts = x.attempts || [];
     x.attempts.push({ ts: now(), by: me.name, reason: reason });
-    logAct('محاولة تسليم ' + code(x) + ': ' + reason + ' (' + x.attempts.length + ' من ' + mx + ')');
+    logSaved('orders/' + x.id, 'محاولة تسليم ' + code(x) + ': ' + reason + ' (' + x.attempts.length + ' من ' + mx + ')');
     x.hist.push({ ts: now(), by: me.name, text: 'محاولة تسليم (' + x.attempts.length + ' من ' + mx + '): ' + reason });
     notify(['manager', 'staff'], 'محاولة تسليم ' + code(x) + ' — ' + reason);
     notify(['merchant'], 'محاولة تسليم فاشلة على ' + code(x) + ' — ' + reason, [x.merchantId]);
@@ -4774,7 +4779,7 @@ document.addEventListener('click', async e => {
     if (!r) { alert('اختر سبب الإرجاع أولًا.'); return; }
     if (!(await uiConfirm('إرجاع الشحنة ' + code(x) + ' بسبب «' + r + '»؟'))) return;
     x.state = 'قيد المرتجع'; x.reason = r; x.hist.push({ ts: now(), by: me.name, text: 'مرتجع: ' + r });
-    logAct('أعاد الطلب ' + code(x) + ': ' + r);
+    logSaved('orders/' + x.id, 'أعاد الطلب ' + code(x) + ': ' + r);
     notify(['manager', 'staff', 'merchant'], 'المندوب أعاد الطلب ' + code(x) + ' — ' + r, [x.merchantId]);
     render(); return;
   }
@@ -4959,7 +4964,7 @@ onSubmit(async e => {
     x.state = 'فقدت';
     x.lost = { ts: now(), by: me.name, reason: reason, amount: amount, paid: 0 };
     x.hist.push({ ts: now(), by: me.name, text: 'فقدت: ' + reason + (amount > 0 ? ' · تعويض التاجر ' + money(amount) : '') });
-    logAct('سجّل فقد الشحنة ' + code(x) + ': ' + reason + (amount > 0 ? ' — تعويض ' + money(amount) : ''));
+    logSaved('orders/' + x.id, 'سجّل فقد الشحنة ' + code(x) + ': ' + reason + (amount > 0 ? ' — تعويض ' + money(amount) : ''));
     notify(['manager', 'staff', 'merchant'], 'الشحنة ' + code(x) + ' سُجّلت مفقودة: ' + reason + (amount > 0 ? ' — تعويض ' + money(amount) : ''), [x.merchantId]);
     db.lostFor = 0; render(); return;
   }
@@ -5473,6 +5478,18 @@ function onSubmit(fn) {
     release(false);
   });
 }
+// إلغاء أي تأكيد يُفرج عن الزر المقفول في النموذج الظاهر
+document.addEventListener('uicancel', function () {
+  const f = document.querySelector('#f') || document.querySelector('form.form');
+  if (f && f.__busy) {
+    f.__busy = 0;
+    pendClear(f.id);
+    const b = f.querySelector('button[type="submit"]');
+    if (b && document.body.contains(b)) { b.disabled = false; if (b.textContent.indexOf('جارٍ') >= 0) b.textContent = b.getAttribute('data-label') || 'حفظ'; }
+    try { applyPend(); } catch (e) { }
+    loadEnd();
+  }
+});
 // أزرار الإغلاق والاستلام والدفع: تُقفل حتى تنتهي معاملة الشاشة التي بدأتها
 document.addEventListener('click', function (e) {
   const t = e.target && e.target.closest ? e.target.closest(BUSY_CLICK) : null;
@@ -5570,9 +5587,12 @@ document.addEventListener('change', e => {
   const v = feeFor(mid, gov);
   if (feeEl && v > 0) feeEl.value = v;
   const note = form.querySelector('#feeNote');
-  if (note) note.textContent = v > 0
-    ? (canFee() ? 'سعر الشحن ' + money(v) + ' لمحافظة ' + gov + ' من قائمة أسعارك.' : 'محافظة ' + gov + ' مغطاة في قائمة أسعارك.')
-    : (gov ? 'محافظة ' + gov + ' ليست في قائمة أسعارك — تواصل مع المكتب قبل الحفظ.' : 'يُحدَّد سعر الشحن من قائمة أسعار الشركة حسب المحافظة.');
+  const noList = !Number((db.users.find(u => Number(u.id) === Number(mid)) || {}).priceList);
+  if (note) note.textContent = noList
+    ? 'حسابك لم تُسند إليه قائمة أسعار بعد. تواصل مع المكتب قبل الحفظ.'
+    : (v > 0
+      ? (canFee() ? 'سعر الشحن ' + money(v) + ' لمحافظة ' + gov + ' من قائمة أسعارك.' : 'محافظة ' + gov + ' مغطاة في قائمة أسعارك.')
+      : (gov ? 'محافظة ' + gov + ' ليست في قائمة أسعارك — تواصل مع المكتب قبل الحفظ.' : 'يُحدَّد سعر الشحن من قائمة أسعار الشركة حسب المحافظة.'));
 });
 
 let searchTimer = null;
@@ -5974,6 +5994,19 @@ function outboxCount() { return outboxRead().length; }
 // الرفض يُسقطه، فلا يُبلَّغ أحد بإقفال لم يحدث
 function fbAfter(key, fn) { FBX.after = FBX.after || {}; FBX.after[key] = fn; }
 function fbAfterDrop(key) { if (FBX.after) delete FBX.after[key]; }
+// سطر السجل لا يُكتب إلا بعد أن يقبل الخادم الحركة التي يصفها.
+// يُسجَّل على مفاتيح المستندات؛ فإن رُفضت الكتابة سقط السطر معها (fbAfterDrop)
+function logSaved(keys, text) {
+  const list = (Array.isArray(keys) ? keys : [keys]).filter(Boolean);
+  if (!FB_ONLINE || !FBX || !list.length) { logAct(text); return; }
+  let left = list.length;
+  list.forEach(function (k) {
+    fbAfter(k, function () {
+      left--;
+      if (left <= 0) logAct(text);
+    });
+  });
+}
 function fbAfterRun(key) { const fn = FBX.after && FBX.after[key]; if (!fn) return; delete FBX.after[key]; try { fn(); } catch (e) { } }
 // الفروق بين ما في الشاشة وما أُرسل آخر مرة
 function fbDiff() {
@@ -6218,7 +6251,8 @@ async function fbFlush() {
         if (r && r.conflict) failed.push(op);
         else if (op.del) { afterDelete(op); delete FBX.snap[op.c][op.id]; }
         if (FBX.hold) delete FBX.hold[op.c + '/' + op.id];
-        fbAfterRun(op.c + '/' + op.id);
+        // ما بعد التأكيد لا يعمل إلا لكتابة قُبلت فعلًا
+        if (failed.indexOf(op) < 0) fbAfterRun(op.c + '/' + op.id);
         if (FBX.newIds && FBX.newIds[String(op.id)]) delete FBX.newIds[String(op.id)];
         else if (op.c === 'settings') FBX.snap.settings = JSON.stringify(op.data);
         else FBX.snap[op.c][op.id] = JSON.stringify(op.data);
@@ -6754,7 +6788,11 @@ function uiConfirm(text, danger) {
     const no = document.createElement('button');
     no.textContent = 'إلغاء';
     no.style.cssText = 'background:transparent;color:#fff;border:1px solid #ffffff55;border-radius:9px;padding:10px 20px;font:inherit;cursor:pointer';
-    const done = v => { back.remove(); resolve(v); };
+    const done = v => {
+      back.remove(); resolve(v);
+      // تأكيد أُلغي: يُفرج عن أي قفل انتظار في النموذج فورًا، فالعملية انتهت بلا كتابة
+      if (!v) { try { document.dispatchEvent(new CustomEvent('uicancel')); } catch (e) { } }
+    };
     yes.onclick = () => done(true);
     no.onclick = () => done(false);
     back.onclick = ev => { if (ev.target === back) done(false); };

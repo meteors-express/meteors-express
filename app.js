@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.93';
+const BUILD = '2026-12-15.94';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -381,6 +381,23 @@ function fbCreateChunk(drafts) {
     throw e;
   });
   return run(2);
+}
+// تعديل التاجر على شحنته المرفوعة: كتابة مباشرة، ولا تُعرض القيمة الجديدة إلا بعد تأكيد الخادم
+function fbSaveOrderEdit(x, fields) {
+  const next = Object.assign({}, x, { v: (Number(x.v) || 0) + 1 });
+  fields.forEach(function (fd) {
+    if (fd.key === 'cod' || fd.key === 'fee') next[fd.key] = Number(fd.to) || 0;
+    else if (fd.key === 'desc') next.desc = String(fd.to);
+    else next.cust = Object.assign({}, next.cust || {}, (function (o) { o[fd.key] = String(fd.to); return o; })({}));
+  });
+  const apply = function () {
+    const i = (db.orders || []).findIndex(v => String(v.id) === String(x.id));
+    if (i >= 0) db.orders[i] = next;
+    if (FBX && FBX.snap && FBX.snap.orders) FBX.snap.orders[String(x.id)] = JSON.stringify(fbDoc('orders', next));
+    return next;
+  };
+  if (!FB_ONLINE || !FBX) return Promise.resolve(apply());
+  return FBX.db.collection('orders').doc(String(x.id)).set(fbDoc('orders', next), { merge: false }).then(apply);
 }
 function withNums(n, cb) {
   if (!FB_ONLINE || !FBX) { cb(numsLocal(n)); return; }
@@ -4844,8 +4861,19 @@ onSubmit(async e => {
       alert('أُرسل طلبك إلى الشركة وهو بانتظار الموافقة. يبقى الطلب كما هو حتى تتم الموافقة.');
       return;
     }
-    // التاجر لا يكتب المبلغ المطلوب في المستند (القواعد تسمح له بـ cust وdesc وfee فقط)،
-    // فتغيير المبلغ يمر بطلب موافقة، وما عداه يُكتب مباشرة
+    // شحنة «مرفوع»: التاجر يعدّلها كلها مباشرة، بما فيها المبلغ (القواعد v15)،
+    // ولا يرى القيمة الجديدة إلا بعد تأكيد الخادم
+    if (me.role === 'merchant' && x.state === 'مرفوع') {
+      return fbSaveOrderEdit(x, fields).then(function (next) {
+        logAct('عدّل بيانات ' + code(next) + ': ' + ch.join(' | '));
+        notify(['manager', 'staff'], 'تعديل على ' + code(next) + ' بواسطة ' + me.name);
+        db.edit = 0; render();
+        pageNotice('ok', 'تم حفظ تعديل بيانات ' + code(next) + '.');
+      }).catch(function (err) {
+        console.warn('merchant edit', (err && (err.code || err.message)) || err);
+        pageNotice('bad', 'لم يُحفظ التعديل. بياناتك في النموذج، اضغط «أعد المحاولة».');
+      });
+    }
     const codOnly = fields.filter(function (fd) { return fd.key === 'cod'; });
     const direct = fields.filter(function (fd) { return fd.key !== 'cod'; });
     if (me.role === 'merchant' && codOnly.length) {

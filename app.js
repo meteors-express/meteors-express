@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.90';
+const BUILD = '2026-12-15.91';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -258,6 +258,9 @@ function courierOpen(cid) {
 function collOf(x) { return (x && x.state === 'تم التسليم') ? (x.collected == null ? (x.cod || 0) : (Number(x.collected) || 0)) : 0; }
 function shortOf(x) { return (x && x.state === 'تم التسليم' && x.collected != null) ? Math.max(0, (x.cod || 0) - collOf(x)) : 0; }
 function cashOf(list) { return list.filter(x => x.state === 'تم التسليم' && !x.cash).reduce((a, x) => a + collOf(x), 0); }
+// مبلغ العهدة كما هو محمول فعلًا: كل ما في يد الموظف، مُستلَمًا كان أو بانتظار الاستلام
+function custodyAmount(list) { return (list || []).reduce((a, x) => a + collOf(x), 0); }
+function custodyPending(list) { return (list || []).some(x => x.state === 'تم التسليم' && !x.cash); }
 function retsOf(list) { return list.filter(x => x.state === 'قيد المرتجع'); }
 function holdersWithCustody(list) {
   const src = list || myOrders(), ids = [];
@@ -673,7 +676,10 @@ function dayCloseAny(date) { return (db.custodies || []).find(c => c.type === 'd
 function noEditClosedDay() {
   const d = now().slice(0, 10);
   if (!closedDay(d)) return false;
-  alert('اليوم ' + d + ' مقفول، فلا يمكن تغيير مبالغه بعد الإقفال.\n\nلو الإقفال خطأ، افتح «إقفال اليوم» واضغط «تراجع عن الإقفال» ثم نفّذ الحركة.');
+  const canOpen = can('money.recon') || can('payout.batch');
+  alert('اليوم ' + d + ' مقفول، فلا يمكن تغيير مبالغه بعد الإقفال.\n\n' + (canOpen
+    ? 'لو الإقفال خطأ، افتح «إقفال اليوم» واضغط «تراجع عن الإقفال» ثم نفّذ الحركة.'
+    : 'لا تملك فتح يوم مقفول. تواصل مع المحاسب ليفتحه، ثم أعد المحاولة.'));
   return true;
 }
 // أرقام اليوم: ما سُلّم، وما استُلم من المندوبين بكل طريقة، وما دُفع للتجار والعمولات
@@ -868,6 +874,12 @@ function payNet(x) {
   return collOf(x) - (x.fee || 0);
 }
 // مستحق على الشركة لهذا التاجر: شحنة مسلَّمة، أو تعويض شحنة مفقودة بمبلغ
+// جملة بوابة الدفع: تذكر خطوات من يقرأ الشاشة وحده، لا خطوات دور آخر
+function remitHint() {
+  if (can('custody.close')) return 'يُتاح الدفع بعد استلام الشركة التحصيل: اقفل عهدة المندوب من «العهد والتحصيل»، ثم ادفع.';
+  if (can('custody.receive') || can('cash.confirm')) return 'يُتاح الدفع بعد استلام التحصيل: افتح «العهد والتحصيل» واستلم العهدة، ثم ادفع.';
+  return 'يُتاح الدفع بعد أن يستلم المحاسب أو المدير تحصيل المندوب من «العهد والتحصيل».';
+}
 function dueOrder(x) {
   return (x.state === 'تم التسليم') || (x.state === 'فقدت' && Number((x.lost || {}).amount) > 0);
 }
@@ -2832,7 +2844,7 @@ function page() {
         '<div class="tablewrap"><table class="tb"><tr><th>التاجر</th><th>مسلمة</th><th>تحصيل</th>' + (canFee() ? '<th>شحن الشركة</th><th>دُفع للتاجر</th><th>الباقي للتاجر</th>' : '') + '</tr>' +
         Object.keys(ms).map(k => '<tr><td>' + userName(Number(k)) + '</td><td>' + ms[k].delivered + '</td><td>' + money(ms[k].cod) + '</td>' + (canFee() ? '<td>' + money(ms[k].fees) + '</td><td>' + money(ms[k].paid) + '</td><td>' + money(ms[k].due) + '</td>' : '') + '</tr>').join('') + '</table></div>' +
         '<div class="searchbar"><input id="aq2" placeholder="بحث بالبوليصة أو التاجر أو اسم العميل أو الهاتف" value="' + (db.aq2 || '') + '"></div>' +
-        '<div class="head" style="margin-top:22px"><h2>مستحقات التاجر — شحنة بشحنة</h2><p>' + (remitOn ? 'يُتاح الدفع بعد استلام الشركة التحصيل من المندوب: اقفل عهدته من شاشة العهد والتحصيل، ثم أكّد استلام التحصيل.' : 'الدفع متاح لكل طلب مسلَّم حسب إعدادات السيستم') + '</p></div>' +
+        '<div class="head" style="margin-top:22px"><h2>مستحقات التاجر — شحنة بشحنة</h2><p>' + (remitOn ? remitHint() : 'الدفع متاح لكل طلب مسلَّم حسب إعدادات السيستم') + '</p></div>' +
         '<div class="filters"><label>طريقة دفع المستحقات <select class="sel" id="payMethod">' + PAY_METHODS.map(m => '<option>' + m + '</option>').join('') + '</select></label></div>' +
         '<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-bottom:12px">' +
         (canFee() ? '<div class="stat"><b>' + money(unpaid.filter(x => x.cash || !remitOn).reduce((a, x) => a + payNet(x), 0)) + '</b><span>متاح للدفع</span></div>' : '') +
@@ -3082,7 +3094,8 @@ function page() {
             (can('comm.pay') ? '<button class="mini" data-settlecomm="' + u.id + '">صرف العمولة</button>' : '') + '</td></tr>').join('') + '</table></div>' : '') +
         '<div class="head" style="margin-top:18px"><h2>عهدة الموظفين</h2><p>الأموال والمرتجعات المحوّلة من المندوبين حتى تحصيلها</p></div>' +
         (holders.length ? '<div class="tablewrap"><table class="tb"><tr><th>الموظف</th><th>شحنات</th><th>مبالغ</th><th>مرتجعات</th><th>آخر تحويل</th><th></th></tr>' +
-          holders.map(hd => '<tr><td>' + hd.u.name + '</td><td>' + hd.list.length + '</td><td>' + money(cashOf(hd.list)) + '</td><td>' + retsOf(hd.list).length + '</td>' +
+          holders.map(hd => '<tr><td>' + hd.u.name + '</td><td>' + hd.list.length + '</td><td>' + money(custodyAmount(hd.list)) +
+            ' <span class="chip s-' + (custodyPending(hd.list) ? 2 : 3) + '">' + (custodyPending(hd.list) ? 'بانتظار الاستلام' : 'مُستلَمة') + '</span></td><td>' + retsOf(hd.list).length + '</td>' +
             '<td class="mono">' + ((hd.list[0] || {}).custodyTs || '—') + '</td>' +
             '<td>' + (can('custody.receive') ? '<button class="mini" data-receivecustody="' + hd.id + '">استلمت العهدة</button>' : '<span class="chip s-2">بانتظار الاستلام</span>') +
             '<button class="mini" data-printcustody="' + hd.id + '">كشف</button></td></tr>').join('') + '</table></div>'

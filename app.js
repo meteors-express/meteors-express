@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.80';
+const BUILD = '2026-12-15.81';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -378,7 +378,7 @@ function withNums(n, cb) {
   if (!FB_ONLINE || !FBX) { cb(numsLocal(n)); return; }
   numsRemote(n).then(cb).catch(e => {
     console.warn('numbers', (e && (e.code || e.message)) || e);
-    alert('تعذّر إصدار رقم بوليصة جديد الآن. تأكد من عمل الإنترنت وحاول مرة أخرى، وإن استمرت المشكلة تواصل مع الدعم.');
+    alert('تعذّر إصدار رقم بوليصة جديد الآن. تأكد من عمل الإنترنت وأعد المحاولة، وإن استمرت المشكلة تواصل مع الدعم.');
   });
 }
 function codeKey(v) { return String(v == null ? '' : v).toUpperCase().replace(/[^A-Z0-9]/g, ''); }
@@ -4466,7 +4466,7 @@ document.addEventListener('click', async e => {
     if (!FB_ONLINE || !FBX) { fin(numsLocal(drafts.length)); return; }
     fbCreateOrders(drafts).then(fin).catch(err => {
       console.warn('import', (err && (err.code || err.message)) || err);
-      db.imp = Object.assign({}, db.imp, { error: 'لم يتم الاستيراد. حاول مرة أخرى — لم يُحفظ أي طلب ولم يُصرف أي رقم.' });
+      db.imp = Object.assign({}, db.imp, { error: 'لم يتم الاستيراد. أعد المحاولة — لم يُحفظ أي طلب ولم يُصرف أي رقم.' });
       render();
     });
     return;
@@ -4620,7 +4620,7 @@ onSubmit(async e => {
       // يبقى على نموذج البوليصة: الكاتب يُدخل بوليصات متتالية بلا إعادة تحميل ولا فقد مؤشر
       db.view = me.role === 'merchant' ? 'mnew' : 'new';
       render();
-      pageNotice('ok', 'تم حفظ الشحنة ' + code(db.orders[db.orders.length - 1]) + ' — النموذج جاهز للتالية.');
+      pageNotice('ok', 'تم حفظ الشحنة ' + code(db.orders[db.orders.length - 1]) + '. النموذج جاهز للشحنة التالية.');
       const first = document.querySelector('#f [name="cname"]');
       if (first) setTimeout(function () { try { first.focus(); } catch (e) { } }, 60);
     };
@@ -4630,7 +4630,7 @@ onSubmit(async e => {
       if (btn) { btn.disabled = false; btn.textContent = old; }
       const box = document.querySelector('#orderErr');
       if (box) {
-        box.innerHTML = '<b>' + msg + '</b> <button type="button" class="mini" data-retryorder="1">حاول مرة أخرى</button>';
+        box.innerHTML = '<b>' + msg + '</b> <button type="button" class="mini" data-retryorder="1">أعد المحاولة</button>';
         box.hidden = false;
       } else { alert(msg); }
     };
@@ -4645,8 +4645,8 @@ onSubmit(async e => {
     })
       .catch(err => {
         console.warn('create order', (err && (err.code || err.message)) || err);
-        fail('لم يُحفظ الطلب. توقف الاتصال أو الخدمة — بياناتك ما زالت في النموذج، اضغط «حاول مرة أخرى».');
-        pageNotice('bad', 'لم تُحفظ الشحنة. بياناتك ما زالت في النموذج — اضغط «حاول مرة أخرى».', {
+        fail('لم يُحفظ الطلب. توقف الاتصال أو الخدمة. بياناتك في النموذج، اضغط «أعد المحاولة».');
+        pageNotice('bad', 'لم تُحفظ الشحنة. بياناتك في النموذج. اضغط «أعد المحاولة».', {
           retry: function () { const b = document.querySelector('#orderErr [data-retryorder]'); if (b) b.click(); }
         });
       });
@@ -4698,7 +4698,7 @@ onSubmit(async e => {
       db.edits.unshift({ id: uidDoc(), ts: now(), orderId: x.id, merchantId: me.id, by: me.name, byId: me.id, status: 'pending', fields: fields, note: ch.join(' | ') });
       logAct('طلب تعديل على ' + code(x) + ' من ' + me.name + ': ' + ch.join(' | '));
       notify(['manager', 'staff'], 'طلب تعديل من ' + me.name + ' على ' + code(x) + ' — بانتظار الموافقة');
-      pageNotice('ok', 'تم إرسال طلب التعديل على ' + code(x) + ' — بانتظار موافقة الشركة.');
+      pageNotice('ok', 'تم إرسال طلب التعديل على ' + code(x) + '. بانتظار موافقة الشركة.');
       db.edit = 0; db.view = 'mdash'; render();
       alert('أُرسل طلبك إلى الشركة وهو بانتظار الموافقة. يبقى الطلب كما هو حتى تتم الموافقة.');
       return;
@@ -5090,7 +5090,7 @@ onSubmit(async e => {
     e.preventDefault();
     const f = new FormData(e.target);
     const mid = Number(me.id);
-    if (!mid) { alert('تعذّر تحديد رقم حسابك. أعد تحميل الصفحة ثم حاول مرة أخرى.'); return; }
+    if (!mid) { alert('تعذّر تحديد رقم حسابك. أعد تحميل الصفحة ثم أعد المحاولة.'); return; }
     db.pickups.unshift({ id: uidDoc(), merchantId: mid, note: String(f.get('note') || ''), ts: now(), status: 'new', courierId: 0 });
     try {
       const row = db.pickups[0];
@@ -5098,7 +5098,7 @@ onSubmit(async e => {
     } catch (e2) { }
     notify(['manager', 'staff'], 'طلب استلام من ' + me.name);
     render();
-    pageNotice('ok', 'تم إرسال طلب الاستلام — سيصلك مندوب.');
+    pageNotice('ok', 'تم إرسال طلب الاستلام. سيصلك مندوب.');
     return;
   }
 });
@@ -5164,7 +5164,7 @@ $('#outBtn').addEventListener('click', () => { signOutNow(); });
 // لا مؤقت قصير يفتح الزر والعملية ما زالت في الطريق: الزر مربوط بوعد المعالج نفسه
 const BUSY_CLICK = '[data-closecustody],[data-receivecustody],[data-pay],[data-batchpay],[data-paycomm]';
 function guardSecs() { const w = Number(window.__guardWait); return w > 0 ? w : 30; }
-function guardMsg() { return 'لم يصل تأكيد الحفظ خلال ' + guardSecs() + ' ثانية — لا نعرف هل حُفظ. راجع السجل قبل إعادة المحاولة.'; }
+function guardMsg() { return 'لم يصل تأكيد الحفظ خلال ' + guardSecs() + ' ثانية. تحقق من السجل قبل إعادة المحاولة.'; }
 // عمليات الشاشة الجارية: الإقفال يُفرج عنه عند انتهائها لا عند انتهاء زمن
 const OPS = { n: 0, idle: null };
 function opBegin() { OPS.n++; }
@@ -5482,7 +5482,7 @@ const FB_COLLS = ['users', 'directory', 'orders', 'pickups', 'edits', 'notifs', 
 // المعرّف: رقم موبايل (أرقام فقط) أو اسم مستخدم (حروف صغيرة) أو بريد إلكتروني كما هو
 // ===== أرقام الهاتف المصرية: 11 رقمًا وتبدأ بـ 01 =====
 const EG_MOBILE = /^01[0-9]{9}$/;
-const PHONE_MSG = 'رقم الهاتف يجب أن يكون 11 رقمًا ويبدأ بـ 01. راجع الرقم وحاول مرة أخرى.';
+const PHONE_MSG = 'رقم الهاتف يجب أن يكون 11 رقمًا ويبدأ بـ 01. راجع الرقم وأعد المحاولة.';
 // توحيد الشكل: نشيل المسافات والشرطات، ونحوّل +20 أو 0020 إلى 0
 function normPhone(v) {
   let s = String(v == null ? '' : v).replace(/[^0-9+]/g, '');
@@ -5593,9 +5593,9 @@ function fbLoginMsg(e) {
   const c = (e && e.code) || '';
   const m = String((e && (e.message || e.customData)) || '');
   if (c === 'auth/too-many-requests' || /TOO_MANY_ATTEMPTS|too many requests|quota/i.test(m)) {
-    return 'محاولات دخول كثيرة في وقت قصير. انتظر دقيقة ثم حاول مرة أخرى.';
+    return 'محاولات دخول كثيرة في وقت قصير. انتظر دقيقة ثم أعد المحاولة.';
   }
-  if (c === 'app/lookup') return 'تعذّر الوصول إلى بيانات الدخول الآن. تحقق من الإنترنت ثم حاول مرة أخرى.';
+  if (c === 'app/lookup') return 'تعذّر الوصول إلى بيانات الدخول الآن. تحقق من الإنترنت ثم أعد المحاولة.';
   if (c === 'app/empty') return 'اكتب بيانات الدخول.';
   if (c === 'auth/invalid-credential' || c === 'auth/wrong-password' || c === 'auth/user-not-found' || c === 'auth/invalid-email') {
     return 'البريد الإلكتروني أو رقم الهاتف أو اسم المستخدم، أو كلمة المرور، غير صحيحة.';
@@ -5615,9 +5615,9 @@ function fbErrMsg(e) {
   if (c === 'auth/invalid-api-key' || c === 'auth/api-key-not-valid') return 'مفتاح المشروع غير مقبول. راجع إعداد Firebase.';
   if (c === 'auth/unauthorized-domain') return 'هذا النطاق غير مضاف في Firebase → Authentication → Settings → Authorized domains.';
   if (c === 'auth/invalid-credential' || c === 'auth/wrong-password' || c === 'auth/user-not-found') return 'البريد الإلكتروني أو كلمة المرور غير صحيحة.';
-  if (c === 'auth/too-many-requests') return 'محاولات كثيرة. انتظر قليلًا ثم حاول مرة أخرى.';
-  if (c === 'auth/network-request-failed') return 'لا يوجد اتصال بالإنترنت. حاول مرة أخرى.';
-  return 'تعذّر الدخول. حاول مرة أخرى.';
+  if (c === 'auth/too-many-requests') return 'محاولات كثيرة. انتظر قليلًا ثم أعد المحاولة.';
+  if (c === 'auth/network-request-failed') return 'لا يوجد اتصال بالإنترنت. أعد المحاولة.';
+  return 'تعذّر الدخول. أعد المحاولة.';
 }
 function uidOf(id) {
   const n = Number(id);
@@ -6012,7 +6012,7 @@ function syncNote(text, restoreId, retryKey) {
       if (!id) return;
       restoreDraft(Number(id));
     };
-    const rb2 = document.createElement('button'); rb2.id = 'syncNoteRetry'; rb2.textContent = 'حاول مرة أخرى';
+    const rb2 = document.createElement('button'); rb2.id = 'syncNoteRetry'; rb2.textContent = 'أعد المحاولة';
     rb2.style.cssText = 'background:#fff;color:#7a1d1d;border:0;border-radius:6px;padding:5px 12px;cursor:pointer;font:inherit';
     rb2.onclick = function () {
       const k = el.getAttribute('data-retry');
@@ -6170,7 +6170,7 @@ function refusedWrite(op, err, force) {
       FBX.hold[op.c + '/' + op.id] = JSON.parse(JSON.stringify(keepI >= 0 ? keepRows[keepI] : (op.data || {})));
       if (FBX.snap[op.c]) delete FBX.snap[op.c][op.id];
       save();
-      syncNote('لم يُحفظ ' + label + ' على الخادم. ما كتبته ما زال على الشاشة — راجعه ثم اضغط «حاول مرة أخرى».', 0, op.c + '/' + op.id);
+      syncNote('لم يُحفظ ' + label + ' على الخادم. ما كتبته ما زال على الشاشة — راجعه ثم اضغط «أعد المحاولة».', 0, op.c + '/' + op.id);
       if (typeof uiToast === 'function') uiToast('لم يُحفظ ' + label + '. ما كتبته ما زال على الشاشة.', 'bad');
       render();
       return true;
@@ -6402,7 +6402,7 @@ function loadStart(txt, opts) {
       if (LOAD.tok !== tok || !LOAD.n) return;
       LOAD.n = 0; LOAD.txt = '';
       loadPaint();
-      pageNotice('bad', o.fail || 'لم تنتهِ العملية خلال ' + Math.round(o.watch) + ' ثانية — تحقق من الاتصال وأعد المحاولة.', { retry: o.retry });
+      pageNotice('bad', o.fail || 'لم تنتهِ العملية خلال ' + Math.round(o.watch) + ' ثانية. تحقق من الاتصال ثم أعد المحاولة.', { retry: o.retry });
     }, Math.round(o.watch * 1000));
   }
 }
@@ -6438,7 +6438,7 @@ function pageNotice(kind, text, opts) {
   box.style.cssText = 'display:flex;gap:8px;flex:none';
   if (o.retry) {
     const rb = document.createElement('button');
-    rb.id = 'pageNoticeRetry'; rb.type = 'button'; rb.textContent = 'حاول مرة أخرى';
+    rb.id = 'pageNoticeRetry'; rb.type = 'button'; rb.textContent = 'أعد المحاولة';
     rb.style.cssText = 'background:#fff;color:' + (bad ? '#7a1d1d' : '#1c5c3a') + ';border:0;border-radius:8px;padding:9px 14px;font:inherit;font-weight:700;cursor:pointer';
     rb.onclick = function () { el.remove(); try { o.retry(); } catch (e) { } };
     box.appendChild(rb);
@@ -6948,7 +6948,7 @@ function fbUserErr(e) {
   if (c === 'auth/weak-password') return 'كلمة المرور يجب ألا تقل عن ٦ أحرف.';
   if (c === 'permission-denied') return 'غير مسموح بكتابة المستخدم في Firestore. راجع القواعد.';
   if (c === 'auth/user-not-found') return 'لا يوجد حساب بهذا البريد الإلكتروني.';
-  return 'لم تتم العملية. حاول مرة أخرى.';
+  return 'لم تتم العملية. أعد المحاولة.';
 }
 // إنشاء الحساب على نسخة فايربيس منفصلة، حتى تبقى جلسة المالك كما هي
 async function fbCreateUser(d) {
@@ -7047,7 +7047,7 @@ $('#fbLogin').addEventListener('submit', e => {
   if (!ident || !pass) { $('#loginErr').textContent = 'اكتب بيانات الدخول.'; return; }
   if (!FBX) {
     const u = demoFind(ident, pass);
-    if (!u) { $('#loginErr').textContent = 'البيانات غير صحيحة. حاول مرة أخرى.'; return; }
+    if (!u) { $('#loginErr').textContent = 'البيانات غير صحيحة. أعد المحاولة.'; return; }
     me = u; db.view = ''; clearSearch(); sessionStorage.setItem(SKEY, u.id); render();
     return;
   }

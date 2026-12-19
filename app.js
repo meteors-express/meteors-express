@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.65';
+const BUILD = '2026-12-15.66';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -324,18 +324,35 @@ async function fbCreateOrders(drafts) {
 }
 function fbCreateChunk(drafts) {
   const cref = FBX.db.doc('counters/' + companyId());
-  const run = tries => FBX.db.runTransaction(tx => tx.get(cref).then(d => {
-    const last = d.exists ? (Number(d.data().last) || 0) : 0;
-    const base = Math.max(last, numStart() - 1);
-    const nums = drafts.map((_, i) => base + i + 1);
-    tx.set(cref, { last: base + drafts.length }, { merge: true });
-    drafts.forEach((dr, i) => {
-      const full = Object.assign({}, dr, { num: nums[i] });
-      tx.set(FBX.db.collection('orders').doc(String(dr.id)), fbDoc('orders', full), { merge: false });
+  // المكتب يقرأ الشحنة، فيتأكد قبل الكتابة أن رقم المستند غير مستخدم عند جهاز آخر.
+  // التاجر لا يقرأ إلا شحناته، فترفض القواعد الكتابة فوق شحنة موجودة، ويظهر الرفض بدل أن يُفقد سجل بصمت
+  const canPeek = !!(me && FB_BACKOFFICE[me.fbRole]);
+  const run = tries => FBX.db.runTransaction(tx => {
+    const peek = canPeek ? Promise.all(drafts.map(dr => tx.get(FBX.db.collection('orders').doc(String(dr.id))))) : Promise.resolve([]);
+    return Promise.all([tx.get(cref), peek]).then(pair => {
+      const d = pair[0], snaps = pair[1] || [];
+      if (snaps.some(sn => sn && sn.exists)) {
+        const taken = new Error('order id already used');
+        taken.code = 'id-taken';
+        throw taken;
+      }
+      const last = d.exists ? (Number(d.data().last) || 0) : 0;
+      const base = Math.max(last, numStart() - 1);
+      const nums = drafts.map((_, i) => base + i + 1);
+      tx.set(cref, { last: base + drafts.length }, { merge: true });
+      drafts.forEach((dr, i) => {
+        const full = Object.assign({}, dr, { num: nums[i] });
+        tx.set(FBX.db.collection('orders').doc(String(dr.id)), fbDoc('orders', full), { merge: false });
+      });
+      return nums;
     });
-    return nums;
-  }), { maxAttempts: 12 }).catch(e => {
+  }, { maxAttempts: 12 }).catch(e => {
     const c = (e && e.code) || '';
+    // رقم المستند مستخدم على جهاز آخر: يُؤخذ معرّف آخر بدل الكتابة فوق شحنة قائمة
+    if (tries > 0 && c === 'id-taken') {
+      drafts.forEach(dr => { dr.id = uid(); });
+      return run(tries - 1);
+    }
     if (tries > 0 && (c === 'aborted' || c === 'failed-precondition' || c === 'unavailable')) {
       return new Promise(r => setTimeout(r, 150 + Math.random() * 200)).then(() => run(tries - 1));
     }
@@ -489,6 +506,9 @@ function unsentNow() {
   try { return outboxCount() > 0; } catch (e) { return false; }
 }
 function uid() { return db.seq++; }
+// معرّف مستند لا يتكرّر: وقت بالمللي ثانية وجزء عشوائي، بلا اعتماد على عدّاد مشترك قد يكون قديمًا.
+// يُستخدم حيث لا يحمل المعرّف رقمًا يعنيه للناس (الإشعارات، سطر السجل، طلبات الاستلام والتعديل، سجل العمولات)
+function uidDoc() { return 'k' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
 function brName(id) { const b = db.branches.find(x => x.id === id); return b ? b.name : '—'; }
 function userName(id) {
   const u = db.users.find(x => x.id === Number(id));
@@ -793,7 +813,7 @@ function dueOrder(x) {
   return (x.state === 'تم التسليم') || (x.state === 'فقدت' && Number((x.lost || {}).amount) > 0);
 }
 function notify(roles, text, uids) {
-  db.notifs.unshift({ id: uid(), ts: now(), text: text, roles: roles, uids: (uids && uids.length ? uids : null), read: false });
+  db.notifs.unshift({ id: uidDoc(), ts: now(), text: text, roles: roles, uids: (uids && uids.length ? uids : null), read: false });
   if (db.notifs.length > 60) db.notifs.length = 60;
 }
 function myNotifs() {
@@ -1895,7 +1915,7 @@ function syncAlerts() {
   defs.forEach(d => {
     const k = 'alert:' + d.key;
     const ex = db.notifs.find(n => n.key === k);
-    if (!ex) db.notifs.unshift({ id: uid(), ts: now(), text: d.text, roles: ['manager'], read: false, key: k, level: d.level });
+    if (!ex) db.notifs.unshift({ id: uidDoc(), ts: now(), text: d.text, roles: ['manager'], read: false, key: k, level: d.level });
     else if (ex.text !== d.text) { ex.text = d.text; ex.read = false; ex.ts = now(); ex.level = d.level; }
   });
   if (db.notifs.length > 120) db.notifs.length = 120;
@@ -1917,7 +1937,7 @@ function logAct(text) {
   db.audit = db.audit || [];
   const atNow = (typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.FieldValue)
     ? firebase.firestore.FieldValue.serverTimestamp() : null;
-  db.audit.unshift({ id: uid(), at: atNow, ts: now(), by: me.name, rk: (me && me.fbRole) || 'warehouse', role: ROLE[me.role], text: text });
+  db.audit.unshift({ id: uidDoc(), at: atNow, ts: now(), by: me.name, rk: (me && me.fbRole) || 'warehouse', role: ROLE[me.role], text: text });
   if (db.audit.length > 400) db.audit.length = 400;
 }
 // الصلاحيات المعروضة لكل دور: ما يعمل فعلًا في شاشاته فقط
@@ -3926,7 +3946,7 @@ document.addEventListener('click', async e => {
     if (!r.cust) db.custodies.unshift({ id: recId, no: 0, ts: now(), type: 'close', from: cid, to: me.id, by: me.name, orders: list.length, cash: cash, commission: comm, net: taken ? net : cash, taken: taken ? 1 : 0, method: method, orderIds: list.map(x => x.id), prev: prev });
     if (!taken && comm > 0) {
       db.commLedger = db.commLedger || [];
-      db.commLedger.unshift({ id: uid(), ts: now(), courierId: cid, amount: comm, custodyId: recId, settled: 0 });
+      db.commLedger.unshift({ id: uidDoc(), ts: now(), courierId: cid, amount: comm, custodyId: recId, settled: 0 });
     }
     logAct('قفل عهدة ' + userName(cid) + ' وحوّلها لـ ' + me.name + ' — تحصيل ' + money(cash) + '، عمولة ' + money(comm) + (taken ? ' خُصمت' : ' مستحقة للمندوب'));
     notify(['manager'], 'عهدة حُوّلت من ' + userName(cid) + ' لـ ' + me.name + ' — ' + cnt(list.length, 'شحنة واحدة', 'شحنتان', 'شحنات') + ' · تحصيل ' + money(cash) + '، عمولة ' + money(comm) + (taken ? ' خُصمت' : ' ستبقى مستحقة'));
@@ -4602,7 +4622,7 @@ document.addEventListener('submit', async e => {
       if (pendingEdit(x.id)) { alert('يوجد طلب تعديل على هذا الطلب في انتظار الموافقة بالفعل.'); db.edit = 0; render(); return; }
       db.edits = db.edits || [];
       // الشحنة نفسها لا تُمسّ: التاجر لا يكتبها بعد «مرفوع»، فالسجل يُكتب في طلب التعديل وحده
-      db.edits.unshift({ id: uid(), ts: now(), orderId: x.id, merchantId: me.id, by: me.name, byId: me.id, status: 'pending', fields: fields, note: ch.join(' | ') });
+      db.edits.unshift({ id: uidDoc(), ts: now(), orderId: x.id, merchantId: me.id, by: me.name, byId: me.id, status: 'pending', fields: fields, note: ch.join(' | ') });
       logAct('طلب تعديل على ' + code(x) + ' من ' + me.name + ': ' + ch.join(' | '));
       notify(['manager', 'staff'], 'طلب تعديل من ' + me.name + ' على ' + code(x) + ' — بانتظار الموافقة');
       db.edit = 0; db.view = 'mdash'; render();
@@ -4982,7 +5002,7 @@ document.addEventListener('submit', async e => {
     const f = new FormData(e.target);
     const mid = Number(me.id);
     if (!mid) { alert('تعذّر تحديد رقم حسابك. أعد تحميل الصفحة ثم حاول مرة أخرى.'); return; }
-    db.pickups.unshift({ id: uid(), merchantId: mid, note: String(f.get('note') || ''), ts: now(), status: 'new', courierId: 0 });
+    db.pickups.unshift({ id: uidDoc(), merchantId: mid, note: String(f.get('note') || ''), ts: now(), status: 'new', courierId: 0 });
     try {
       const row = db.pickups[0];
       console.info('طلب استلام: merchantId=' + row.merchantId + ' (' + typeof row.merchantId + ') · me.id=' + me.id + ' (' + typeof me.id + ') · أنا=' + me.name + ' · الحقول=' + JSON.stringify(row));

@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.55';
+const BUILD = '2026-12-15.58';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -5572,6 +5572,9 @@ function fbPushDoc(op) {
     // الإيصال الجديد معرّفه رقمه: وجوده مسبقًا يعني أن الرقم مستخدم، فلا نكتب فوقه
     // (تعديل إيصال قائم — كالتراجع عنه — يبقى مسموحًا لأنه ليس إنشاءً)
     if (op.c === 'pays' && server && !op.base) return { conflict: true };
+    // إنشاء برقم صرفه جهاز آخر من قبل: المستند موجود، فلو كتبنا عليه صار تعديلًا
+    // قد لا يملك صاحبه صلاحيته. نأخذ رقمًا جديدًا بدل أن يُفقد السجل بصمت.
+    if (server && !op.base && op.c !== 'settings') return { conflict: true, taken: true };
     let out = op.data, didMerge = false;
     if (server && serverV !== baseV) {
       // جهاز آخر عدّل نفس المستند: نأخذ من تغييرنا الحقول التي غيّرها هذا المستخدم فقط
@@ -5617,6 +5620,7 @@ async function fbFlush() {
         const r = await fbPushDoc(op);
         done.push(op);
         if (r && r.merged) merged.push(op);
+        if (r && r.taken) { renumberRow(op); done.push(op); continue; }
         if (r && r.conflict && op.del) {
           // السجل تغيّر على جهاز آخر: لا يُحذف بلا مراجعة، ويُعرض ذلك للفاعل
           await refusedDelete(op, null); done.push(op); continue;
@@ -5632,6 +5636,11 @@ async function fbFlush() {
         else FBX.snap[op.c][op.id] = JSON.stringify(op.data);
       } catch (e) {
         console.warn('fb push ' + op.c + '/' + op.id, (e && (e.code || e.message)) || e);
+        // تشخيص الرفض: ما أُرسل، ومن أرسله، حتى يُعرف البند المسؤول بلا تخمين
+        try {
+          console.warn('رفض الحفظ: ' + op.c + '/' + op.id + ' · أنا: id=' + (me && me.id) + ' (' + typeof (me && me.id) + ') role=' + (me && me.fbRole) +
+            ' · أرسلنا: ' + JSON.stringify(op.data || op.base || {}).slice(0, 600));
+        } catch (e2) { }
         if (op.del) { await refusedDelete(op, e); done.push(op); continue; }
         if (await refusedWrite(op, e)) { done.push(op); continue; }
         failed.push(op);
@@ -5721,6 +5730,22 @@ function afterDelete(op) {
     if (fail.length) syncNote('أُزيل الحساب، لكن ' + fail.join(' و') + ' لم يُحذف من الخادم. أعد المحاولة أو احذفه من لوحة Firestore.', 0);
   }, 800);
   delete FB_DELKEYS[key];
+}
+// رقم مستخدم على السيرفر: نأخذ رقمًا جديدًا للسجل الجديد بدل الكتابة فوق سجل قائم
+function renumberRow(op) {
+  if (!op || !db[op.c]) return false;
+  const rows = db[op.c];
+  const i = rows.findIndex(x => String(fbKey(op.c, x)) === String(op.id));
+  if (i < 0) return false;
+  const fresh = uid();
+  rows[i] = Object.assign({}, rows[i], { id: fresh });
+  if (op.c === 'notifs' || op.c === 'audit') rows[i].id = fresh;
+  save();
+  // نحذف لقطة الرقم القديم فقط: الصف بالرقم الجديد يبقى «غير مُرسل» حتى يُرسل فعلًا
+  if (FBX.snap && FBX.snap[op.c]) delete FBX.snap[op.c][String(op.id)];
+  syncNote('رقم السجل كان مستخدمًا على الخادم، فأُعطي السجل رقمًا جديدًا (' + fresh + ') وسيُرسل.', 0);
+  render();
+  return true;
 }
 // الحذف ليس تعديلًا بين جهازين: لا إشعار تعارض ولا مسودة، ويُعرض ما حدث للفاعل وحده
 function refusedDelete(op, err) {
@@ -6226,8 +6251,10 @@ async function fbLoadAll() {
   const byTs = (a, b) => String((b && b.ts) || '').localeCompare(String((a && a.ts) || ''));
   ['pays', 'custodies', 'audit', 'notifs', 'edits', 'pickups'].forEach(c => { if (Array.isArray(db[c])) db[c].sort(byTs); });
   // العدّاد مشترك: قوائم الأسعار والفروع تأخذ أرقامها منه أيضًا، فلا يصح أن يعود للوراء بعد إعادة التحميل
-  const ids = [].concat(db.users.map(x => x.id), db.orders.map(x => x.id), db.pickups.map(x => x.id), db.notifs.map(x => x.id),
-    db.priceLists.map(x => x.id), db.branches.map(x => x.id));
+  // العدّاد مشترك بين كل السجلات: أي مجموعة تُصرف منها أرقام يجب أن تدخل في حساب الأعلى
+  const numIds = arr => (arr || []).map(x => Number(x && x.id)).filter(n => isFinite(n) && n > 0);
+  const ids = [].concat(numIds(db.users), numIds(db.orders), numIds(db.pickups), numIds(db.notifs),
+    numIds(db.priceLists), numIds(db.branches), numIds(db.edits), numIds(db.audit), numIds(db.commLedger), numIds(db.custodies));
   db.seq = Math.max.apply(null, [Number((st || {}).seq) || 0].concat(ids.filter(x => typeof x === 'number' && isFinite(x)))) + 1;
   db.wbPaper = db.settings.wbPaper || 'a4'; db.wbPer = db.settings.wbPer || 1;
   dirFromOrders();

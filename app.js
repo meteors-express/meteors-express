@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.60';
+const BUILD = '2026-12-15.63';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -488,12 +488,7 @@ function unsentNow() {
   if (FBX && FBX.busy) return true;
   try { return outboxCount() > 0; } catch (e) { return false; }
 }
-function uid() {
-  const n = db.seq++;
-  // نعلّم الرقم كسجل جديد أنشأناه، فلا يُخلط بينه وبين تعديل فُقدت لقطته
-  try { if (typeof FBX !== 'undefined' && FBX) { FBX.newIds = FBX.newIds || {}; FBX.newIds[String(n)] = 1; } } catch (e) { }
-  return n;
-}
+function uid() { return db.seq++; }
 function brName(id) { const b = db.branches.find(x => x.id === id); return b ? b.name : '—'; }
 function userName(id) {
   const u = db.users.find(x => x.id === Number(id));
@@ -4617,7 +4612,8 @@ document.addEventListener('submit', async e => {
       else if (fd.key === 'desc') x.desc = String(fd.to);
       else x.cust[fd.key] = String(fd.to);
     });
-    x.hist.push({ ts: now(), by: me.name, text: 'تعديل بيانات — ' + ch.join(' | ') });
+    // التاجر يملك cust وdesc وfee فقط؛ سجل الحركة يكتبه المكتب في سجله، لا في مستند الشحنة
+    if (me.role !== 'merchant') x.hist.push({ ts: now(), by: me.name, text: 'تعديل بيانات — ' + ch.join(' | ') });
     logAct('عدّل بيانات ' + code(x) + ': ' + ch.join(' | '));
     notify(['manager', 'staff'], 'تعديل على ' + code(x) + ' بواسطة ' + me.name);
     db.edit = 0; render(); return;
@@ -4982,7 +4978,13 @@ document.addEventListener('submit', async e => {
   if (e.target.id === 'pf') {
     e.preventDefault();
     const f = new FormData(e.target);
-    db.pickups.unshift({ id: uid(), merchantId: me.id, note: f.get('note'), ts: now(), status: 'new', courierId: 0 });
+    const mid = Number(me.id);
+    if (!mid) { alert('تعذّر تحديد رقم حسابك. أعد تحميل الصفحة ثم حاول مرة أخرى.'); return; }
+    db.pickups.unshift({ id: uid(), merchantId: mid, note: String(f.get('note') || ''), ts: now(), status: 'new', courierId: 0 });
+    try {
+      const row = db.pickups[0];
+      console.info('طلب استلام: merchantId=' + row.merchantId + ' (' + typeof row.merchantId + ') · me.id=' + me.id + ' (' + typeof me.id + ') · أنا=' + me.name + ' · الحقول=' + JSON.stringify(row));
+    } catch (e2) { }
     notify(['manager', 'staff'], 'طلب استلام من ' + me.name);
     render(); return;
   }
@@ -5585,10 +5587,27 @@ function fbPushDoc(op) {
     // إنشاء برقم صرفه جهاز آخر من قبل: المستند موجود، فلو كتبنا عليه صار تعديلًا
     // قد لا يملك صاحبه صلاحيته. نأخذ رقمًا جديدًا بدل أن يُفقد السجل بصمت.
     if (server && !op.base && op.c !== 'settings') {
-      // سجل أنشأناه نحن ووجده الخادم موجودًا: رقم مستخدم، نأخذ رقمًا جديدًا
-      if (FBX.newIds && FBX.newIds[String(op.id)]) return { conflict: true, taken: true };
-      // وإلا فهذا تعديل فقدنا لقطته: تعارض نسخة، لا كتابة فوق المحفوظ
-      return { conflict: true, lostBase: true };
+      // هل المستند الموجود هو صفّنا نحن (فقدنا لقطته) أم صفّ آخر أخذ نفس الرقم؟
+      const d = op.data || {};
+      const ours = op.c === 'orders'
+        ? (String(server.num) === String(d.num) && Number(server.merchantId) === Number(d.merchantId))
+        : op.c === 'pickups' ? (Number(server.merchantId) === Number(d.merchantId) && String(server.ts) === String(d.ts))
+          : op.c === 'edits' ? (Number(server.orderId) === Number(d.orderId) && String(server.ts) === String(d.ts))
+            : true;
+      if (ours) return { conflict: true, lostBase: true };   // تعديل بلا لقطة: تعارض نسخة
+      return { conflict: true, taken: true };                // رقم مستخدم: نأخذ رقمًا جديدًا
+    }
+    // التاجر على شحنته: cust وdesc وfee وv فقط، وما عداها لا يُكتب أصلًا
+    if (op.c === 'orders' && me && me.fbRole === 'merchant' && op.base && server) {
+      const allowed = ['cust', 'desc', 'fee'];
+      const changed = Object.keys(op.data || {}).filter(k => k !== 'v' && JSON.stringify((op.data || {})[k]) !== JSON.stringify((op.base || {})[k]));
+      const bad = changed.filter(k => allowed.indexOf(k) < 0);
+      if (bad.length) return { conflict: true, merchantFields: bad };
+      const patch = Object.assign({}, server);
+      allowed.forEach(k => { if (op.data && op.data[k] !== undefined) patch[k] = op.data[k]; });
+      patch.v = serverV + 1;
+      tx.set(ref, patch, { merge: false });
+      return { ok: true, data: patch };
     }
     let out = op.data, didMerge = false;
     if (server && serverV !== baseV) {
@@ -5627,7 +5646,7 @@ async function fbFlush() {
   clearTimeout(FBX.t);
   try {
     const ops = fbDiff();
-    if (!ops.length) { fbSyncChip(); return; }
+    if (!ops.length) { FBX.unsaved = outboxCount() > 0; fbSyncChip(); return; }
     outboxAdd(ops);
     const done = [], failed = [], merged = [];
     for (const op of ops) {
@@ -5670,7 +5689,9 @@ async function fbFlush() {
     });
     if (merged.length) { save(); render(); }
     // أي تعديل وصل السيرفر: نحدّث الشاشة من مصدرها بدل انتظار التحديث الدوري
-    if (done.length) { FBX.unsaved = outboxCount() > 0; fbTouchRefresh(); }
+    // الحالة تُحسب من الطابور بعد كل إرسال، حتى لو لم يكن فيه شيء
+    FBX.unsaved = outboxCount() > 0;
+    if (done.length) fbTouchRefresh();
     if (failed.length) {
       FBX.retryN = Math.min((FBX.retryN || 0) + 1, 6);
       const wait = [2000, 5000, 15000, 30000, 60000, 120000][FBX.retryN - 1];
@@ -5682,6 +5703,8 @@ async function fbFlush() {
     }
   } finally {
     FBX.busy = false;
+    // «لم يُؤكَّد بعد» تُحسب من الطابور في كل خروج، فلا تبقى عالقة بعد رفض
+    try { FBX.unsaved = outboxCount() > 0; } catch (e) { }
     fbSyncChip();
     if (FBX.again) { FBX.again = false; fbQueue(); }
   }

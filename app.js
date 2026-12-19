@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.88';
+const BUILD = '2026-12-15.90';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -439,7 +439,14 @@ function demoBuild() { return !FB_ONLINE; }
 function liveUsers() {
   const list = db.users || [];
   if (demoBuild()) return list;
-  return list.filter(function (u) { return !u.demo; });
+  // في النسخة المتصلة: ما قرأه الخادم فعلًا، وما أُنشئ الآن من شاشة المستخدمين — لا صف تجريبي ولا محلي
+  const known = (FBX && FBX.uids) || null;
+  return list.filter(function (u) {
+    if (u.demo) return false;
+    if (!u.uid) return false;
+    if (!known) return true;
+    return known.indexOf(String(u.id)) >= 0;
+  });
 }
 function migrate() {
   let ch = false;
@@ -480,7 +487,7 @@ function migrate() {
     db.users.push({ id: nid, name: 'منى عادل', user: 'mona', email: 'mona@meteors.local', pass: '1234', role: 'cs', branch: 1, on: true, phone: '01200000010', demo: 1 });
     ch = true;
   }
-  const firstSales = db.users.filter(u => u.role === 'sales')[0];
+  const firstSales = liveUsers().filter(u => u.role === 'sales')[0];
   if (firstSales) db.users.forEach(u => { if (u.role === 'merchant' && u.salesId === undefined) { u.salesId = firstSales.id; ch = true; } });
   if (db.settings.company === 'METEORS SHIPPING' || !db.settings.company) { db.settings.company = 'METEORS EXPRESS'; ch = true; }
   if (!db.settings.numStart) { db.settings.numStart = 130; ch = true; }
@@ -1379,7 +1386,7 @@ function backupPayload() {
   data.meta = { build: BUILD, seq: db.seq, terms: db.terms, retFee: (db.settings || {}).retFee };
   const counts = {};
   BACKUP_COLLS.forEach(k => { counts[k] = Array.isArray(db[k]) ? db[k].length : (db[k] ? 1 : 0); });
-  const statements = db.users.filter(u => u.role === 'merchant').map(u => {
+  const statements = liveUsers().filter(u => u.role === 'merchant').map(u => {
     const mo = db.orders.filter(x => x.merchantId === u.id);
     return { merchantId: u.id, name: u.name,
       delivered: mo.filter(x => x.state === 'تم التسليم').length,
@@ -1683,7 +1690,7 @@ function wbTopHtml() {
   return '<div class="wb-top">' + (lg ? '<img src="' + lg + '" alt="" class="wb-img">' : (brandMark('wbmark') + brandWord())) + '</div>';
 }
 function printRecon() {
-  const couriers = db.users.filter(u => u.role === 'courier');
+  const couriers = liveUsers().filter(u => u.role === 'courier');
   const holders = holdersWithCustody();
   const courierCash = couriers.reduce((a, u) => a + cashOf(courierOpen(u.id)), 0);
   const holderCash = holders.reduce((a, hd) => a + cashOf(hd.list), 0);
@@ -1930,7 +1937,7 @@ function salesOwns(o) {
 function myMerchants() {
   return db.users.filter(u => u.role === 'merchant' && u.salesId === (me ? me.id : 0));
 }
-function salesPeople() { return db.users.filter(u => u.role === 'sales'); }
+function salesPeople() { return liveUsers().filter(u => u.role === 'sales'); }
 // تُحسب العمولة من إيراد الشحن على الطلبات المسلَّمة — نفس أرقام كشف الشركة
 function salesComm(list) {
   const cfg = commCfg(me || {});
@@ -1956,7 +1963,7 @@ function ownerStats() {
   const today = now().slice(0, 10), month = today.slice(0, 7);
   const lastTsOf = x => String(((x.hist[x.hist.length - 1]) || {}).ts || '');
   const createdOn = x => String(((x.hist[0]) || {}).ts || '').slice(0, 10);
-  const couriers = db.users.filter(u => u.role === 'courier');
+  const couriers = liveUsers().filter(u => u.role === 'courier');
   const cuOf = id => couriers.filter(u => u.id === id)[0] || {};
   const commOfOrder = x => commFor(cuOf(x.courierId), x.cod || 0);
   const profitOf = x => (x.fee || 0) - commOfOrder(x);
@@ -1983,7 +1990,7 @@ function ownerStats() {
       cash: cashOf(courierOpen(u.id)),
       comm: commOf(courierOpen(u.id), u)
     })),
-    perMerchant: db.users.filter(u => u.role === 'merchant').map(u => {
+    perMerchant: liveUsers().filter(u => u.role === 'merchant').map(u => {
       const dm = delivMonth.filter(x => x.merchantId === u.id);
       return { u: u, n: dm.length, cod: sum(dm, x => x.cod || 0), fee: sum(dm, x => x.fee || 0) };
     }).sort((a, b) => b.cod - a.cod)
@@ -2011,7 +2018,7 @@ function alertDefs() {
   const o = db.orders;
   const out = [];
   const held = o.filter(x => x.state === 'تم التسليم' && !x.cash && !x.holder);
-  db.users.filter(u => u.role === 'courier').forEach(u => {
+  liveUsers().filter(u => u.role === 'courier').forEach(u => {
     const sum = held.filter(x => x.courierId === u.id).reduce((a, x) => a + collOf(x), 0);
     if (sum > 0 && !u.on) out.push({ key: 'closedcourier:' + u.id, level: 'warn', text: 'مبالغ مع مندوب موقوف: ' + u.name + ' معه ' + money(sum) });
     else if (sum > 0 && sum > courierMax(u)) out.push({ key: 'overlimit:' + u.id, level: 'warn', text: 'المندوب ' + u.name + ' معه ' + money(sum) + '، فوق حده الأقصى ' + money(courierMax(u)) });
@@ -2027,12 +2034,12 @@ function alertDefs() {
   if (slow.length) out.push({ key: 'slow', level: 'warn', text: 'قيد التوصيل منذ 3 أيام أو أكثر: ' + cnt(slow.length, 'شحنة واحدة', 'شحنتان', 'شحنات') });
   const stuck = o.filter(x => (x.state === 'مرفوع' || x.state === 'في المخزن') && daysSince((x.hist[x.hist.length - 1] || {}).ts) >= 2);
   if (stuck.length) out.push({ key: 'stuck', level: 'warn', text: 'متوقفة دون حركة أكثر من يومين: ' + cnt(stuck.length, 'شحنة واحدة', 'شحنتان', 'شحنات') });
-  const dueList = db.users.filter(u => u.role === 'merchant').map(u => ({
+  const dueList = liveUsers().filter(u => u.role === 'merchant').map(u => ({
     u: u,
     due: o.filter(x => x.merchantId === u.id && dueOrder(x) && !x.paid).reduce((a, x) => a + payNet(x), 0)
   })).filter(r => r.due > 0);
   if (dueList.length) out.push({ key: 'dues', level: 'info', text: 'مستحقات تجار غير مدفوعة: ' + cnt(dueList.length, 'تاجر واحد', 'تاجران', 'تجار') + (canFee() ? '، إجمالي ' + money(dueList.reduce((a, r) => a + r.due, 0)) : '') });
-  const owedTotal = db.users.filter(u => u.role === 'courier').reduce((a, u) => a + courierOwed(u.id), 0);
+  const owedTotal = liveUsers().filter(u => u.role === 'courier').reduce((a, u) => a + courierOwed(u.id), 0);
   if (owedTotal > 0) out.push({ key: 'commowed', level: 'info', text: 'عمولات مستحقة للمندوبين: ' + money(owedTotal) });
   const pendEdits = pendingEdits();
   if (pendEdits.length) out.push({ key: 'edits', level: 'warn', go: 'edits', goText: 'اعرض الطلبات', need: 'edits.approve', text: 'طلبات تعديل بانتظار الموافقة: ' + cnt(pendEdits.length, 'طلب واحد', 'طلبان', 'طلبات') });
@@ -2364,7 +2371,7 @@ function detail(o) {
 function newForm(merchantLocked) {
   const mer = merchantLocked
     ? ''
-    : '<label>التاجر<select name="merchantId">' + db.users.filter(u => u.role === 'merchant').map(u => '<option value="' + u.id + '">' + u.name + '</option>').join('') + '</select></label>' +
+    : '<label>التاجر<select name="merchantId">' + liveUsers().filter(u => u.role === 'merchant').map(u => '<option value="' + u.id + '">' + u.name + '</option>').join('') + '</select></label>' +
       '<label>المبلغ المطلوب<input name="cod" type="number" min="0" required></label>' +
       (canFee() ? '<label>سعر الشحن (من قائمة التاجر)<input name="fee" type="number" min="0" required' + (canOverrideFee() ? '' : ' readonly class="ro"') + '></label>' : '');
   return '<form class="form" id="f">' + mer +
@@ -2505,9 +2512,9 @@ function page() {
         '<div class="stat"><b>' + rets.length + '</b><span>مرتجعات</span></div></div>' +
         '<div class="head" style="margin-top:6px"><h2>كشوف جاهزة للطباعة</h2><p>PDF من زر الطباعة في المتصفح</p></div>' +
         '<div class="tablewrap"><table class="tb"><tr><th>التاجر</th>' + (canFee() ? '<th>الباقي له</th>' : '') + '<th></th></tr>' +
-        db.users.filter(u => u.role === 'merchant').map(u => '<tr><td>' + u.name + '</td>' + (canFee() ? '<td>' + money(o.filter(x => x.merchantId === u.id && dueOrder(x) && !x.paid).reduce((a, x) => a + payNet(x), 0)) + '</td>' : '') + '<td><button class="mini" data-printstmt="' + u.id + '">كشف التاجر</button></td></tr>').join('') + '</table></div>' +
+        liveUsers().filter(u => u.role === 'merchant').map(u => '<tr><td>' + u.name + '</td>' + (canFee() ? '<td>' + money(o.filter(x => x.merchantId === u.id && dueOrder(x) && !x.paid).reduce((a, x) => a + payNet(x), 0)) + '</td>' : '') + '<td><button class="mini" data-printstmt="' + u.id + '">كشف التاجر</button></td></tr>').join('') + '</table></div>' +
         '<div class="tablewrap" style="margin-top:10px"><table class="tb"><tr><th>المندوب</th><th>معه الآن</th><th>مستحق له</th><th></th></tr>' +
-        db.users.filter(u => u.role === 'courier').map(u => '<tr><td>' + u.name + '</td><td>' + money(cashOf(courierOpen(u.id))) + '</td><td>' + money(courierOwed(u.id)) + '</td><td><button class="mini" data-printcourier="' + u.id + '">كشف المندوب</button></td></tr>').join('') + '</table></div>';
+        liveUsers().filter(u => u.role === 'courier').map(u => '<tr><td>' + u.name + '</td><td>' + money(cashOf(courierOpen(u.id))) + '</td><td>' + money(courierOwed(u.id)) + '</td><td><button class="mini" data-printcourier="' + u.id + '">كشف المندوب</button></td></tr>').join('') + '</table></div>';
       break;
     }
     case 'ret': {
@@ -2761,7 +2768,7 @@ function page() {
           pList.map(p => '<tr><td>' + userName(p.merchantId) + '</td><td>' + esc(p.note || '') + '</td><td class="mono">' + p.ts + '</td>' +
             '<td>' + pLabel(p.status || 'new') + (p.canceled ? ' <span class="tsl">' + esc(p.canceled.by || '') + ' · ' + String(p.canceled.ts || '').slice(0, 16) + '</span>' : '') + '</td>' +
             '<td>' + (p.courierId ? userName(p.courierId) : '—') + '</td><td>' +
-            ((p.status || 'new') === 'new' ? '<select class="sel" data-pc="' + p.id + '">' + db.users.filter(u => u.role === 'courier').map(u => '<option value="' + u.id + '">' + u.name + '</option>').join('') + '</select>' +
+            ((p.status || 'new') === 'new' ? '<select class="sel" data-pc="' + p.id + '">' + liveUsers().filter(u => u.role === 'courier').map(u => '<option value="' + u.id + '">' + u.name + '</option>').join('') + '</select>' +
               '<button class="mini" data-assign="' + p.id + '">تحويل لمندوب</button>' : '') +
             ((p.status || 'new') === 'new' || p.status === 'assigned' ? '<button class="mini" data-pcancel="' + p.id + '">إلغاء الطلب</button>' : '') +
             '</td></tr>').join('') + '</table></div>'
@@ -2839,7 +2846,7 @@ function page() {
           unremitted.map(x => '<tr><td class="mono">' + code(x) + '</td><td>' + userName(x.courierId) + '</td><td>' + money(collOf(x)) + '</td><td><span class="chip s-2">مع المندوب</span></td></tr>').join('') + '</table></div>'
           : '<p class="empty">لا توجد مبالغ مع المندوبين.</p>') : '') +
         (me.role === 'manager' ? '<div class="tablewrap" style="margin-top:10px"><table class="tb"><tr><th>المندوب</th><th>الإجمالي معه</th><th>شحنات</th><th>استُلم منه</th><th></th></tr>' +
-        db.users.filter(u => u.role === 'courier').map(u => {
+        liveUsers().filter(u => u.role === 'courier').map(u => {
           const list = o.filter(x => x.courierId === u.id && x.state === 'تم التسليم' && !x.cash && !x.holder);
           const done = o.filter(x => x.courierId === u.id && x.state === 'تم التسليم' && x.cash);
           return '<tr><td>' + u.name + '</td><td>' + money(list.reduce((a, x) => a + collOf(x), 0)) + '</td><td>' + list.length + '</td><td>' + money(done.reduce((a, x) => a + collOf(x), 0)) + '</td>' +
@@ -2873,7 +2880,7 @@ function page() {
         '<div class="stat"><b>' + retToday.length + '</b><span>مرتجعات</span></div></div>' +
         '<p class="hint">التحصيل من المناديب = إجمالي التحصيل من العملاء على الشحنات المسلَّمة، قبل خصم عمولة المندوب.</p>' +
         (me.role === 'manager' ? '<div class="tablewrap"><table class="tb"><tr><th>المندوب</th><th>تسليمات ' + dl + '</th><th>تحصيل ' + dl + '</th><th>معه الآن</th></tr>' +
-        db.users.filter(u => u.role === 'courier').map(u => {
+        liveUsers().filter(u => u.role === 'courier').map(u => {
           const dl = delivered.filter(x => x.courierId === u.id);
           const held = o.filter(x => x.courierId === u.id && x.state === 'تم التسليم' && !x.cash && !x.holder);
           return '<tr><td>' + u.name + '</td><td>' + dl.length + '</td><td>' + money(sum(dl, x => x.cod)) + '</td><td>' + money(sum(held, x => x.cod)) + '</td></tr>';
@@ -2897,13 +2904,13 @@ function page() {
       const held = o.filter(x => x.state === 'تم التسليم' && !x.cash && !x.holder);
       const heldSum = held.reduce((a, x) => a + collOf(x), 0);
       const stuck = o.filter(x => (x.state === 'مرفوع' || x.state === 'في المخزن') && daysSince((x.hist[x.hist.length - 1] || {}).ts) >= 2);
-      const couriers = db.users.filter(u => u.role === 'courier');
+      const couriers = liveUsers().filter(u => u.role === 'courier');
       const over = couriers.map(u => ({ u: u, sum: held.filter(x => x.courierId === u.id).reduce((a, x) => a + collOf(x), 0) }))
         .filter(r => r.sum > 0 && (r.sum > courierLimit(r.u) || !r.u.on));
       const alerts = alertDefs().map(d => [d.level, d.text, d.go || '', d.goText || 'اعرض', d.need || '', d.goFilter || '']);
       const holderCashSum = holdersWithCustody().reduce((a, hd) => a + cashOf(hd.list), 0);
       const owedSum = couriers.reduce((a, u) => a + courierOwed(u.id), 0);
-      const dueByMerchant = db.users.filter(u => u.role === 'merchant').map(u => {
+      const dueByMerchant = liveUsers().filter(u => u.role === 'merchant').map(u => {
         const d2 = o.filter(x => x.merchantId === u.id && dueOrder(x) && !x.paid);
         return { u: u, due: d2.reduce((a, x) => a + payNet(x), 0) };
       }).filter(r => r.due > 0);
@@ -2915,7 +2922,7 @@ function page() {
         (canFee() && dueSum !== dueAllSum ? '<div class="stat"><b>' + money(dueSum) + '</b><span>منها جاهزة للدفع الآن</span></div>' : '') +
         '<div class="stat"><b>' + o.filter(x => x.state === 'تم التسليم').length + '</b><span>إجمالي المسلّم</span></div>' +
         '<div class="stat"><b>' + couriers.filter(u => u.on).length + '</b><span>مندوبون نشطون</span></div>' +
-        '<div class="stat"><b>' + db.users.filter(u => u.role === 'merchant').length + '</b><span>تجار</span></div>' +
+        '<div class="stat"><b>' + liveUsers().filter(u => u.role === 'merchant').length + '</b><span>تجار</span></div>' +
         '<div class="stat"><b>' + money(holderCashSum) + '</b><span>عهدة مع الموظفين</span></div>' +
         '<div class="stat"><b>' + money(owedSum) + '</b><span>عمولات مستحقة للصرف</span></div></div>' +
         '<div class="searchbar"><input id="qo" placeholder="بحث بالبوليصة أو هاتف العميل أو اسم العميل"><button class="mini" data-gosearch="1">بحث</button></div>' +
@@ -2964,7 +2971,7 @@ function page() {
       break;
     }
     case 'maccounts': {
-      const ms = db.users.filter(u => u.role === 'merchant');
+      const ms = liveUsers().filter(u => u.role === 'merchant');
       h = '<div class="head"><h2>حسابات التجار</h2><p>القائمة، الشروط، والحساب المفتوح لكل تاجر</p></div>' +
         '<div class="tablewrap"><table class="tb"><tr><th>التاجر</th><th>مندوب المبيعات</th><th>القائمة</th><th>شروط الدفع</th><th>شحنات</th><th>مسلّم</th>' + (canFee() ? '<th>الباقي له</th>' : '') + '<th></th></tr>' +
         ms.map(u => {
@@ -3009,7 +3016,7 @@ function page() {
       break;
     }
     case 'caccounts': {
-      const cs = db.users.filter(u => u.role === 'courier');
+      const cs = liveUsers().filter(u => u.role === 'courier');
       const st = db.settings || {};
       h = '<div class="head"><h2>حسابات المندوبين</h2><p>الأموال الموجودة مع كل مندوب وحد التحصيل</p></div>' +
         '<div class="tablewrap"><table class="tb"><tr><th>المندوب</th><th>الفرع</th><th>الحالة</th><th>معه الآن</th><th>استُلم منه</th>' + (me.role === 'manager' ? '<th>العمولة</th><th>مستحق له</th>' : '') + '<th></th></tr>' +
@@ -3035,7 +3042,7 @@ function page() {
       break;
     }
     case 'cashboard': {
-      const cs = db.users.filter(u => u.role === 'courier');
+      const cs = liveUsers().filter(u => u.role === 'courier');
       const holders = holdersWithCustody(o);
       const courierCash = cs.reduce((a, u) => a + cashOf(courierOpen(u.id)), 0);
       const holderCash = holders.reduce((a, h) => a + cashOf(h.list), 0);
@@ -3096,7 +3103,7 @@ function page() {
       const a3 = ageRows(rets, x => lastTs(x, 'مرتجع'), x => Number(x.cod) || 0);
       const row = (label, a) => '<tr><td>' + label + '</td>' + a.map(b => '<td>' + money(b.v) + '<br><span class="tsl">' + cnt(b.n, 'شحنة واحدة', 'شحنتان', 'شحنات') + '</span></td>').join('') +
         '<td><b>' + money(a.reduce((s2, b) => s2 + b.v, 0)) + '</b></td></tr>';
-      const ms = db.users.filter(u => u.role === 'merchant');
+      const ms = liveUsers().filter(u => u.role === 'merchant');
       const over = ms.map(u => ({ u: u, e: exposureOf(u.id), lim: creditOf(u) })).filter(r => r.lim > 0 && r.e.total > r.lim);
       h = '<div class="head"><h2>أعمار المبالغ</h2><p>كل مبلغ وكم صار عليه، حتى لا يبقى دين قديم مدفونًا</p>' +
         '<p><button class="mini" data-printaging="1">طباعة ورقة الأعمار</button></p></div>' +
@@ -4596,7 +4603,7 @@ document.addEventListener('click', async e => {
     const paidOut = done.filter(x => x.paid).reduce((a, x) => a + payNet(x), 0);
     const withCourier = myOrders().filter(x => x.state === 'تم التسليم' && !x.cash && !x.holder).reduce((a, x) => a + collOf(x), 0);
     const withStaff = myOrders().filter(x => x.holder).reduce((a, x) => a + cashOf([x]), 0);
-    const owedCouriers = db.users.filter(u => u.role === 'courier').reduce((a, u) => a + courierOwed(u.id), 0);
+    const owedCouriers = liveUsers().filter(u => u.role === 'courier').reduce((a, u) => a + courierOwed(u.id), 0);
     const owedMerchants = myOrders().filter(x => dueOrder(x) && !x.paid).reduce((a, x) => a + payNet(x), 0);
     $('#printArea').innerHTML = wbBox('تقرير التحصيل والعهد', [
       ['من', from], ['لـ', to],
@@ -4673,7 +4680,9 @@ document.addEventListener('click', async e => {
     notify(['manager', 'staff'], 'محاولة تسليم ' + code(x) + ' — ' + reason);
     notify(['merchant'], 'محاولة تسليم فاشلة على ' + code(x) + ' — ' + reason, [x.merchantId]);
     if (x.attempts.length >= mx) notify(['manager'], code(x) + ' وصل ' + x.attempts.length + ' محاولات تسليم، يحتاج قرار مرتجع');
-    render(); return;
+    render();
+    pageNotice('ok', 'تم تسجيل المحاولة (' + x.attempts.length + ' من ' + mx + ') على ' + code(x) + ': ' + reason + '.');
+    return;
   }
   if (t = e.target.closest('[data-deliver]')) {
     if (me.role !== 'courier') return;
@@ -5028,6 +5037,7 @@ onSubmit(async e => {
           if (role === 'sales') u.comm = { mode: 'percent', value: 0 };
           db.users = db.users.filter(x => x.id !== newId);
           db.users.push(u);
+          FBX.uids = (FBX.uids || []).concat([String(u.id)]);
           logAct('أضاف مستخدم ' + name + ' (' + FB_ROLE_LABEL[role] + ')' + (perms.length ? ' بصلاحيات: ' + perms.length : ''));
           notify(['manager'], 'مستخدم جديد: ' + name + ' — ' + FB_ROLE_LABEL[role]);
           pageNotice('ok', 'تم حفظ المستخدم ' + name + '.');
@@ -6864,6 +6874,8 @@ async function fbLoadAll() {
   done.forEach(pair => { if (pair[0] === '__count') FBX.count = pair[1]; else if (pair[0] === '__settings') data.__settings = pair[1]; else data[pair[0]] = pair[1]; });
   const st = data.__settings;
 
+  // معرّفات الحسابات التي قرأها الخادم: هي وحدها تُعرض في قوائم الاختيار
+  FBX.uids = (data.users || []).map(u => String(u.id));
   const users = (data.users || []).map((u, i) => {
     const fbRole = u.role || 'warehouse';
     return Object.assign({}, u, {

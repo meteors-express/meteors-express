@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.73';
+const BUILD = '2026-12-15.74';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -6378,7 +6378,12 @@ window.addEventListener('online', () => {
 document.addEventListener('visibilitychange', () => {
   if (!FB_ONLINE) return;
   if (document.visibilityState === 'hidden') { fbPersistNow(); fbQueue(true); }
-  else fbCheckSelf();
+  else {
+    // العودة إلى التبويب: تُقرأ الأرقام من جديد. التحديث الدوري لا يعمل والتبويب مخفي،
+    // فبدونه تبقى الرئيسية تعرض مستحقات قديمة بعد تسليم جاء من جهاز آخر
+    fbCheckSelf();
+    if (typeof fbTouchRefresh === 'function') fbTouchRefresh();
+  }
 });
 // لا يكفي تنبيه اللحظة: نتحقق من حالة الحساب دوريًا وعند العودة إلى التبويب
 function fbCheckSelf() {

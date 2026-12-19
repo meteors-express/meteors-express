@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.81';
+const BUILD = '2026-12-15.82';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -1029,6 +1029,42 @@ function menuFor(u) {
   return m;
 }
 
+// حالة الحفظ المعلّقة: تُخزَّن خارج الشاشة، فإعادة الرسم لا تفتح الزر
+// ولا تمسح دليل الانتظار، ويُقرأ منها الخط الظاهر تحت النموذج
+const PEND = {};
+function pendSet(k, txt) { PEND[k] = { since: Date.now(), txt: txt || 'جارٍ الحفظ…' }; }
+function pendClear(k) { delete PEND[k]; }
+function pendAny() { return Object.keys(PEND).length > 0; }
+function applyPend() {
+  const f = document.querySelector('#f');
+  const p = PEND['f'];
+  if (!f) return;
+  const btn = f.querySelector('button[type="submit"]');
+  let line = document.getElementById('saveLine');
+  if (!line) {
+    line = document.createElement('p');
+    line.id = 'saveLine';
+    line.style.cssText = 'grid-column:1/-1;margin:8px 0 0;padding:10px 12px;border-radius:8px;background:#1c5c3a;color:#fff;font-weight:600';
+    f.appendChild(line);
+  }
+  if (p) {
+    if (btn) { btn.disabled = true; btn.textContent = p.txt; btn.__guard = 1; }
+    const secs = Math.round((Date.now() - p.since) / 1000);
+    line.hidden = false;
+    line.textContent = 'جارٍ الحفظ… لم يصل التأكيد بعد (' + secs + ' ثانية). لا تغلق الصفحة.';
+    clearTimeout(applyPend.t);
+    applyPend.t = setTimeout(function () { if (PEND['f']) applyPend(); }, 1000);
+  } else {
+    // بعد الحفظ يُعاد الزر كما كان: النموذج أُعيد رسمه، فالزر الجديد هو الذي يُفتح
+    if (btn) {
+      const label = btn.getAttribute('data-label') || 'حفظ البوليصة';
+      if (btn.disabled) btn.disabled = false;
+      if (btn.textContent !== label) btn.textContent = label;
+      btn.__guard = 0;
+    }
+    line.hidden = true;
+  }
+}
 function render() {
   // بعد الخروج تُمسح البيانات، فلا يُرسم شيء عليها
   if (!db) return;
@@ -1042,7 +1078,7 @@ function render() {
     if ($('#fbLogin')) $('#fbLogin').hidden = !!fbRetry || (wait && !!known);
     const note = $('#loginNote');
     if (note) note.textContent = fbRetry ? 'أنت مسجّل الدخول، لكن بيانات الشركة لم تصل. تحقق من الاتصال ثم أعد المحاولة.'
-      : wait ? 'جارٍ التحقق من الجلسة… يمكنك الدخول الآن.'
+      : wait ? 'جارٍ التحقق من الجلسة…'
       : !FBX ? 'اختر حسابًا من القائمة أدناه.'
       : FBX.persist === 'memory' ? 'المتصفح لا يحفظ الجلسة، ستحتاج للدخول في كل مرة. ادخل بالبريد الإلكتروني أو رقم الهاتف أو اسم المستخدم.'
       : 'ادخل بالبريد الإلكتروني أو رقم الهاتف أو اسم المستخدم.';
@@ -1074,6 +1110,7 @@ function render() {
   stats();
   page();
   labelTables();
+  try { applyPend(); } catch (e) { }
   save();
 }
 // على الهاتف تتحول الجداول إلى بطاقات: كل خانة تأخذ عنوان عمودها من صف العناوين
@@ -2302,7 +2339,7 @@ function newForm(merchantLocked) {
     (merchantLocked && canFee() ? '<label>سعر الشحن (من قائمتك)<input name="fee" type="number" min="0" readonly class="ro"></label>' +
       '<p class="hint" id="feeNote">يُحدَّد سعر الشحن من قائمة أسعار الشركة حسب المحافظة.</p>' : '') +
     (merchantLocked && !canFee() ? '<p class="hint" id="feeNote">سعر الشحن يُحدَّد من قائمة أسعار الشركة حسب المحافظة.</p>' : '') +
-    '<button class="main-btn" type="submit">حفظ البوليصة</button>' +
+    '<button class="main-btn" type="submit" data-label="حفظ البوليصة">حفظ البوليصة</button>' +
     '<div class="alert warn" id="orderErr" hidden style="grid-column:1/-1"></div></form>';
 }
 
@@ -5192,7 +5229,9 @@ function onSubmit(fn) {
     const btn = f.querySelector('button[type="submit"]');
     const prev = btn ? btn.textContent : '';
     f.__busy = 1;
-    if (btn) { btn.disabled = true; btn.textContent = 'جارٍ الحفظ…'; }
+    if (btn) { btn.disabled = true; btn.textContent = 'جارٍ الحفظ…'; btn.__guard = 1; }
+    pendSet(f.id, 'جارٍ الحفظ…');
+    try { applyPend(); } catch (e0) { }
     loadStart('جارٍ الحفظ…');
     let settled = false;
     const release = function (unknown) {
@@ -5200,7 +5239,9 @@ function onSubmit(fn) {
       settled = true;
       clearTimeout(tm);
       f.__busy = 0;
-      if (btn && document.body.contains(btn)) { btn.disabled = false; btn.textContent = prev; }
+      pendClear(f.id);
+      if (btn && document.body.contains(btn)) { btn.disabled = false; btn.textContent = prev; btn.__guard = 0; }
+      try { applyPend(); } catch (e1) { }
       loadEnd();
       if (unknown) pageNotice('bad', guardMsg());
     };
@@ -5865,6 +5906,9 @@ function fbPushDoc(op) {
     if (op.c === 'pays' && server && !op.base) return { conflict: true };
     // إنشاء برقم صرفه جهاز آخر من قبل: المستند موجود، فلو كتبنا عليه صار تعديلًا
     // قد لا يملك صاحبه صلاحيته. نأخذ رقمًا جديدًا بدل أن يُفقد السجل بصمت.
+    // سطر السجل والإشعار يُضافان فقط: حقلهما at يعود من الخادم بصيغة أخرى،
+    // فمقارنة الحقول تُنتج رفضًا كاذبًا. وجود المستند يعني أنه حُفظ
+    if (server && !op.base && (op.c === 'audit' || op.c === 'notifs')) return { ok: true, adopted: true, data: server };
     if (server && !op.base && op.c !== 'settings') {
       // هل المستند الموجود هو صفّنا نحن (فقدنا لقطته) أم صفّ آخر أخذ نفس الرقم؟
       const d = op.data || {};
@@ -5996,6 +6040,16 @@ async function fbFlush() {
   }
 }
 // كتابة رفضتها القواعد نهائيًا: لا تُعاد المحاولة، ويُعرض ما على السيرفر فعلاً
+function syncClear() {
+  const el = document.getElementById('syncNote');
+  if (!el) return;
+  // ملاحظة عن مسودة لم تُرسل تبقى حتى تُحل، والرفض الحديث يبقى ليُقرأ.
+  // ما يُمسح هو ما نُسي: ملاحظة مرّ عليها وقت ثم جاء تحديث ناجح من الخادم
+  if (el.dataset.retryKey) return;
+  const at = Number(el.dataset.at) || 0;
+  if (Date.now() - at < 60000) return;
+  el.remove();
+}
 function syncNote(text, restoreId, retryKey) {
   let el = document.getElementById('syncNote');
   if (!el) {
@@ -6032,6 +6086,9 @@ function syncNote(text, restoreId, retryKey) {
   el.hidden = false;
   el.setAttribute('data-restore', restoreId ? String(restoreId) : '');
   el.setAttribute('data-retry', retryKey ? String(retryKey) : '');
+  // ملاحظة المسودة غير المرسلة تُعلَّم، فلا يمسحها تحديث ناجح قبل أن تُحل
+  el.dataset.retryKey = retryKey ? '1' : '';
+  el.dataset.at = String(Date.now());
   document.getElementById('syncNoteText').textContent = text;
   document.getElementById('syncNoteRestore').hidden = !restoreId;
   document.getElementById('syncNoteRetry').hidden = !retryKey;
@@ -6302,7 +6359,7 @@ let fbTouchT = null;
 function fbTouchRefresh() {
   clearTimeout(fbTouchT);
   fbTouchT = setTimeout(function () {
-    if (!FB_ONLINE || FBX.busy || document.hidden || outboxCount()) return;
+    if (!FB_ONLINE || FBX.busy || document.hidden || outboxCount() || pendAny()) return;
     if (typeof fbDiff === 'function' && fbDiff().length) return;
     const a = document.activeElement;
     if (a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) return;
@@ -6414,7 +6471,7 @@ function loadEnd() {
 // قراءة بيانات الشركة كاملة: المؤشر يعمل معها، ويُغلق في كل الحالات
 async function fbLoadAllW() {
   loadStart('جارٍ تحميل البيانات…', { watch: 40, retry: function () { softRefresh(); } });
-  try { const r = await fbLoadAll(); LOAD.first = false; return r; }
+  try { const r = await fbLoadAll(); LOAD.first = false; syncClear(); return r; }
   finally { loadEnd(); }
 }
 // إشعار الصفحة: يُقرأ على الهاتف بلا تدقيق — نجاح بلون النجاح يختفي بعد قراءته،
@@ -6809,6 +6866,8 @@ async function fbLoadAll() {
 const DB_DATA_KEYS = ['users', 'dir', 'orders', 'pickups', 'edits', 'notifs', 'audit', 'priceLists', 'branches',
   'pays', 'custodies', 'commLedger', 'settings', 'seq', 'wbPaper', 'wbPer'];
 function softRefresh() {
+  // لا إعادة رسم وفيها حفظ معلّق: كانت تُعيد زر النموذج مفتوحًا قبل الجواب
+  if (pendAny()) return Promise.resolve();
   const old = db;
   const oldSearch = searchQ;
   return fbLoadAllW().then(function () {
@@ -6918,7 +6977,7 @@ async function fbSession(u) {
   // تحديث هادئ: يعيد قراءة البيانات كل 20 ثانية إن لم يكن هناك تعديل غير مُرسل أو حقل مفتوح
   clearInterval(FBX.pollT);
   FBX.pollT = setInterval(function () {
-    if (!FB_ONLINE || FBX.busy || document.hidden || outboxCount()) return;
+    if (!FB_ONLINE || FBX.busy || document.hidden || outboxCount() || pendAny()) return;
     const a = document.activeElement;
     if (a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) return;
     softRefresh();

@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.79';
+const BUILD = '2026-12-15.80';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -744,6 +744,13 @@ function payRecord(merchantId, kind, orderIds, total, method, no) {
 // حجز ذرّي لمجموعة شحنات: لا ينجح إلا مرة واحدة مهما تزامن الأجهزة.
 // guard(cur) ترجع نصًا للرفض أو null للقبول، وpatch(cur) ترجع الحقول الجديدة.
 function claimOrders(ids, guard, patch, mint, floor, payMake, custMake) {
+  opBegin();
+  let pr;
+  try { pr = claimOrdersRaw(ids, guard, patch, mint, floor, payMake, custMake); }
+  catch (e) { opEnd(); throw e; }
+  return Promise.resolve(pr).then(r => { opEnd(); return r; }, e => { opEnd(); throw e; });
+}
+function claimOrdersRaw(ids, guard, patch, mint, floor, payMake, custMake) {
   // بلا شبكة: نطبّق التغيير محليًا ويُرسل مع أول اتصال كباقي التعديلات
   const applyLocal = function () {
     ids.forEach(id => {
@@ -4579,7 +4586,7 @@ document.addEventListener('click', async e => {
   }
 });
 
-document.addEventListener('submit', async e => {
+onSubmit(async e => {
   if (e.target.id === 'f') {
     e.preventDefault();
     if (!can('orders.create')) { alert('غير مسموح لك برفع طلب جديد. تواصل مع الشركة.'); return; }
@@ -4631,7 +4638,8 @@ document.addEventListener('submit', async e => {
     if (btn) { btn.disabled = true; btn.textContent = 'جارٍ الحفظ…'; }
     // تشخيص: كل إرسال يُطبع برقمه، ونتيجته، حتى يُعرف الإرسال الذي لم يُنتج طلبًا
     try { console.info('إنشاء بوليصة: بدأ ' + draft.id + ' · merchantId=' + merchantId + ' · من ' + (me && me.name)); } catch (e2) { }
-    fbCreateOrders([draft]).then(nums => {
+    // الوعد يُعاد إلى الحارس، فيبقى الزر مقفولًا حتى تُحسم العملية نفسها
+    return fbCreateOrders([draft]).then(nums => {
       try { console.info('إنشاء بوليصة: نجح ' + draft.id + ' · أرقام=' + JSON.stringify(nums)); } catch (e2) { }
       done(nums);
     })
@@ -5152,10 +5160,16 @@ async function signOutNow() {
 }
 $('#outBtn').addEventListener('click', () => { signOutNow(); });
 
-// ===== زر الإنشاء يُقفل حتى ينتهي إرساله =====
-// نقرة ثانية قبل أن يُجاب الإرسال لا تُنشئ سجلًا ثانيًا: النموذج يُعلَّم مشغولًا ويُفرَج عنه بعد لحظة
-// قصيرة (الإرسال الذي ينتظر الخادم يُقفل زرّه بنفسه داخل معالجه)
+// ===== الإنشاء يُقفل حتى تُحسم عمليته: إقرار أو رفض أو مهلة معلنة =====
+// لا مؤقت قصير يفتح الزر والعملية ما زالت في الطريق: الزر مربوط بوعد المعالج نفسه
 const BUSY_CLICK = '[data-closecustody],[data-receivecustody],[data-pay],[data-batchpay],[data-paycomm]';
+function guardSecs() { const w = Number(window.__guardWait); return w > 0 ? w : 30; }
+function guardMsg() { return 'لم يصل تأكيد الحفظ خلال ' + guardSecs() + ' ثانية — لا نعرف هل حُفظ. راجع السجل قبل إعادة المحاولة.'; }
+// عمليات الشاشة الجارية: الإقفال يُفرج عنه عند انتهائها لا عند انتهاء زمن
+const OPS = { n: 0, idle: null };
+function opBegin() { OPS.n++; }
+function opEnd() { OPS.n = Math.max(0, OPS.n - 1); if (!OPS.n && OPS.idle) { const d = OPS.idle; OPS.idle = null; d(); } }
+function opIdle(cb) { if (!OPS.n) cb(); else OPS.idle = cb; }
 function busyOn(el) {
   if (!el || el.__busy) return false;
   el.__busy = 1;
@@ -5167,27 +5181,56 @@ function busyOff(el, txt) {
   el.__busy = 0;
   if (document.body.contains(el)) { el.disabled = false; if (txt != null) el.textContent = txt; }
 }
-document.addEventListener('submit', function (e) {
-  const f = e.target;
-  if (!f || !f.id) return;
-  // نموذج الدخول ليس إنشاء سجل: رسائله وحده تتولاه، ولا يُقفل هنا
-  if (f.id === 'fbLogin') return;
-  const btn = f.querySelector('button[type="submit"]');
-  if (!btn) return;
-  if (f.__busy) { e.preventDefault(); e.stopPropagation(); return; }
-  const prev = btn.textContent;
-  if (!busyOn(f)) { e.preventDefault(); e.stopPropagation(); return; }
-  btn.textContent = 'جارٍ الحفظ…';
-  loadStart('جارٍ الحفظ…');
-  setTimeout(function () { busyOff(f); busyOff(btn, prev); loadEnd(); }, 600);
-}, true);
+// نموذج: يُقفل الزر ويُنتظر وعد المعالج — إقرار أو رفض — ثم يُفرج عنه
+function onSubmit(fn) {
+  document.addEventListener('submit', async function (e) {
+    const f = e.target;
+    if (!f || !f.querySelector) { return fn(e); }
+    // نموذج الدخول ليس إنشاء سجل: رسائله وحده تتولاه
+    if (f.id === 'fbLogin') { return fn(e); }
+    if (f.__busy) { e.preventDefault(); e.stopPropagation(); return; }
+    const btn = f.querySelector('button[type="submit"]');
+    const prev = btn ? btn.textContent : '';
+    f.__busy = 1;
+    if (btn) { btn.disabled = true; btn.textContent = 'جارٍ الحفظ…'; }
+    loadStart('جارٍ الحفظ…');
+    let settled = false;
+    const release = function (unknown) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(tm);
+      f.__busy = 0;
+      if (btn && document.body.contains(btn)) { btn.disabled = false; btn.textContent = prev; }
+      loadEnd();
+      if (unknown) pageNotice('bad', guardMsg());
+    };
+    const tm = setTimeout(function () { release(true); }, guardSecs() * 1000);
+    try {
+      const p = fn(e);
+      if (p && p.then) await p;
+    } catch (err) { console.warn('form submit', (err && (err.code || err.message)) || err); }
+    release(false);
+  });
+}
+// أزرار الإغلاق والاستلام والدفع: تُقفل حتى تنتهي معاملة الشاشة التي بدأتها
 document.addEventListener('click', function (e) {
   const t = e.target && e.target.closest ? e.target.closest(BUSY_CLICK) : null;
   if (!t) return;
   if (!busyOn(t)) { e.preventDefault(); e.stopPropagation(); return; }
   loadStart('جارٍ التنفيذ…');
-  setTimeout(function () { busyOff(t); loadEnd(); }, 600);
-}, true);
+  let settled = false;
+  const release = function (unknown) {
+    if (settled) return;
+    settled = true;
+    clearTimeout(tm);
+    busyOff(t);
+    loadEnd();
+    if (unknown) pageNotice('bad', guardMsg());
+  };
+  const tm = setTimeout(function () { release(true); }, guardSecs() * 1000);
+  // مهلة قصيرة لبدء المعاملة (قد يسبقها تأكيد على الشاشة)، ثم الإفراج عند انتهائها
+  setTimeout(function () { opIdle(function () { release(false); }); }, 1200);
+});
 
 $('#loginUserBtn').addEventListener('click', () => {
   const id = Number($('#loginUser').value);

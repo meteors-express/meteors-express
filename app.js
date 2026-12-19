@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.66';
+const BUILD = '2026-12-15.67';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -752,7 +752,8 @@ function claimOrders(ids, guard, patch, mint, floor, payMake, custMake) {
     if (cref2) extraReads.push(tx.get(cref2));
     return Promise.all(extraReads).then(ex => {
       let at = 0;
-      // الإيصال معرّفه رقمه، والعهدة كذلك: وجودهما مسبقًا يعني أن الرقم مستخدم
+      // الإيصال معرّفه رقمه، فوجوده مسبقًا يعني أن الرقم مستخدم.
+      // العهدة معرّفها مستقل عن رقمها، فالرقم يصرفه العدّاد داخل هذه المعاملة وحدها
       if (pref) { const sp = ex[at++]; if (sp && sp.exists) return { ok: false, why: 'paid' }; }
       if (cref2) { const sc = ex[at++]; if (sc && sc.exists) return { ok: false, why: 'custody' }; }
       if (mint) {
@@ -3930,7 +3931,7 @@ document.addEventListener('click', async e => {
         p.hist = (cur.hist || []).concat([{ ts: now(), by: me.name, text: 'عهدة حُوّلت إلى ' + me.name + (p.comm ? ' · عمولة ' + money(p.comm) : '') }]);
         return p;
       }, 'custody', topCustodyNo(), null,
-      no => ({ id: no, no: no, ts: now(), type: 'close', from: cid, to: me.id, by: me.name, orders: list.length,
+      no => ({ id: uidDoc(), no: no, ts: now(), type: 'close', from: cid, to: me.id, by: me.name, orders: list.length,
         cash: cash, commission: comm, net: taken ? net : cash, taken: taken ? 1 : 0, method: method,
         orderIds: list.map(x => x.id), prev: prev })
     ).then(r => {
@@ -3942,7 +3943,7 @@ document.addEventListener('click', async e => {
       }
     db.custodies = db.custodies || [];
     // بلا شبكة يُبنى السجل محليًا؛ ومع الشبكة كُتب داخل المعاملة أصلاً
-    const recId = r.cust ? r.cust.id : uid();
+    const recId = r.cust ? r.cust.id : uidDoc();
     if (!r.cust) db.custodies.unshift({ id: recId, no: 0, ts: now(), type: 'close', from: cid, to: me.id, by: me.name, orders: list.length, cash: cash, commission: comm, net: taken ? net : cash, taken: taken ? 1 : 0, method: method, orderIds: list.map(x => x.id), prev: prev });
     if (!taken && comm > 0) {
       db.commLedger = db.commLedger || [];
@@ -3964,7 +3965,7 @@ document.addEventListener('click', async e => {
     if (!(await uiConfirm('تصرف عمولة ' + money(sum) + ' لـ ' + userName(cid) + '؟'))) return;
     db.custodies = db.custodies || [];
     const cmMethod = methodOf(document.querySelector('[data-cmethod="' + cid + '"]'));
-    const commRec = { id: uid(), ts: now(), type: 'commission', from: cid, to: me.id, by: me.name, orders: 0, cash: sum, commission: sum, net: 0, taken: 1, method: cmMethod };
+    const commRec = { id: uidDoc(), ts: now(), type: 'commission', from: cid, to: me.id, by: me.name, orders: 0, cash: sum, commission: sum, net: 0, taken: 1, method: cmMethod };
     open.forEach(e => { e.settled = 1; e.settledTs = now(); e.settledBy = me.name; e.payId = commRec.id; });
     db.custodies.unshift(commRec);
     logAct('صرف عمولة ' + money(sum) + ' لـ ' + userName(cid));
@@ -3987,7 +3988,7 @@ document.addEventListener('click', async e => {
       else x.hist.push({ ts: now(), by: me.name, text: 'خرج من عهدة ' + userName(uid2) });
     });
     db.custodies = db.custodies || [];
-    db.custodies.unshift({ id: uid(), ts: now(), type: 'receive', from: uid2, to: me.id, by: me.name, orders: list.length, cash: cash });
+    db.custodies.unshift({ id: uidDoc(), ts: now(), type: 'receive', from: uid2, to: me.id, by: me.name, orders: list.length, cash: cash });
     logAct('استلم عهدة ' + userName(uid2) + ' — ' + cnt(list.length, 'شحنة واحدة', 'شحنتين', 'شحنات') + '، ' + money(cash));
     notify(['manager'], 'عهدة استُلمت من ' + userName(uid2) + ' — ' + cnt(list.length, 'شحنة واحدة', 'شحنتين', 'شحنات') + '، ' + money(cash));
     render(); return;
@@ -4172,7 +4173,7 @@ document.addEventListener('click', async e => {
     if (!(await uiConfirm('تراجع عن صرف عمولة ' + money(sum) + ' لـ ' + userName(rec.from) + '؟ ستعود مستحقة له.'))) return;
     rows.forEach(e => { e.void = 1; });
     rec.reversed = 1; rec.revTs = now(); rec.revBy = me.name;
-    db.custodies.unshift({ id: uid(), ts: now(), type: 'commission-rev', of: rec.id, from: rec.from, to: me.id, by: me.name, orders: 0, cash: sum, commission: sum, net: 0, taken: 1 });
+    db.custodies.unshift({ id: uidDoc(), ts: now(), type: 'commission-rev', of: rec.id, from: rec.from, to: me.id, by: me.name, orders: 0, cash: sum, commission: sum, net: 0, taken: 1 });
     logAct('تراجع عن صرف عمولة ' + userName(rec.from) + ' — ' + money(sum));
     notify(['manager', 'courier'], 'تراجع عن صرف عمولة ' + userName(rec.from) + ': ' + money(sum));
     render(); return;
@@ -4200,7 +4201,7 @@ document.addEventListener('click', async e => {
     });
     (db.commLedger || []).forEach(e => { if (e.custodyId === rec.id && !e.settled) e.void = 1; });
     rec.reversed = 1; rec.revTs = now(); rec.revBy = me.name;
-    db.custodies.unshift({ id: uid(), ts: now(), type: 'close-rev', of: rec.id, from: rec.to, to: rec.from, by: me.name, orders: orders.length, cash: rec.cash, commission: rec.commission, net: 0, taken: rec.taken || 0 });
+    db.custodies.unshift({ id: uidDoc(), ts: now(), type: 'close-rev', of: rec.id, from: rec.to, to: rec.from, by: me.name, orders: orders.length, cash: rec.cash, commission: rec.commission, net: 0, taken: rec.taken || 0 });
     logAct('تراجع عن إقفال عهدة ' + userName(rec.from) + ' — ' + cnt(orders.length, 'شحنة واحدة', 'شحنتان', 'شحنات') + '، ' + money(rec.cash));
     notify(['manager'], 'تراجع عن إقفال عهدة ' + userName(rec.from) + ': ' + cnt(orders.length, 'شحنة واحدة', 'شحنتان', 'شحنات'));
     render(); return;
@@ -4301,7 +4302,7 @@ document.addEventListener('click', async e => {
     if (!rec || rec.reversed) return;
     if (!(await uiConfirm('تراجع عن إقفال يوم ' + rec.date + '؟\n\nالإقفال يبقى في السجل، ويُسجَّل التراجع كحركة منفصلة، ثم تصبح حركات اليوم ممكنة مرة أخرى.'))) return;
     rec.reversed = 1; rec.revTs = now();
-    db.custodies.unshift({ id: uid(), ts: now(), type: 'dayclose-rev', date: rec.date, cash: rec.cash, of: rec.id, by: me.name });
+    db.custodies.unshift({ id: uidDoc(), ts: now(), type: 'dayclose-rev', date: rec.date, cash: rec.cash, of: rec.id, by: me.name });
     logAct('تراجع عن إقفال يوم ' + rec.date);
     notify(['manager'], 'تراجع عن إقفال يوم ' + rec.date);
     render(); return;
@@ -4678,7 +4679,7 @@ document.addEventListener('submit', async e => {
       x.hist.push({ ts: now(), by: me.name, text: 'الفرع استلم الشحنة (دفعة)' });
     });
     db.custodies = db.custodies || [];
-    db.custodies.unshift({ id: uid(), ts: now(), type: 'transfer', to: b, by: me.name, orders: got, sent: list.length,
+    db.custodies.unshift({ id: uidDoc(), ts: now(), type: 'transfer', to: b, by: me.name, orders: got, sent: list.length,
       missing: missing, cash: arrived.reduce((a, x) => a + (Number(x.cod) || 0), 0),
       missingIds: left.map(x => x.id), note: note });
     logAct('استلم فرع ' + brName(b) + ': ' + got + ' من ' + cnt(list.length, 'شحنة واحدة', 'شحنتين', 'شحنات') + (missing > 0 ? ' — ناقص ' + cnt(missing, 'شحنة واحدة', 'شحنتان', 'شحنات') : ''));
@@ -4699,7 +4700,7 @@ document.addEventListener('submit', async e => {
     if (!(await uiConfirm('إقفال يوم ' + date + '؟\n\nالمتوقع في الدرج ' + money(d.expected) + ' · المعدود ' + money(counted) +
       ' · الفرق ' + money(diff) + '\n\nبعد الإقفال لا تتغير مبالغ هذا اليوم، وأي حركة مالية عليه تُرفض.'))) return;
     db.custodies = db.custodies || [];
-    db.custodies.unshift({ id: uid(), ts: now(), type: 'dayclose', date: date, cash: counted, expected: d.expected,
+    db.custodies.unshift({ id: uidDoc(), ts: now(), type: 'dayclose', date: date, cash: counted, expected: d.expected,
       diff: diff, received: d.received, paid: d.paidM, paidCash: d.paidCash, commission: d.comm, orders: d.delivered, methodTotals: d.bm,
       note: note, by: me.name });
     logAct('أقفل يوم ' + date + ' — معدود ' + money(counted) + '، متوقع ' + money(d.expected) + '، فرق ' + money(diff));

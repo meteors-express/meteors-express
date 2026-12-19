@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.63';
+const BUILD = '2026-12-15.64';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -5554,6 +5554,34 @@ function fbPersistNow() {
   const ops = fbDiff();
   if (ops.length) outboxAdd(ops);
 }
+// إنشاء مستند لدور لا يقرأ مجموعته (تاجر أو مندوب): القواعد تسمح له بقراءة مستنده هو فقط،
+// فقراءة مستند غير موجود تُرفض ويُرفض معها كل الإرسال. الإنشاء هنا يُكتب بلا قراءة سابقة،
+// والخادم هو من يحكم: نجحت الكتابة فالمستند أُنشئ، ورُفضت فالرقم ليس لنا أو الحقول لا تُقبل
+function fbNewSet(ref, data) {
+  return ref.set(data, { merge: false }).then(
+    () => ({ ok: true, data: data }),
+    e => (e && e.code === 'permission-denied') ? { conflict: true, blindDenied: e } : Promise.reject(e)
+  );
+}
+function fbPushNew(op) {
+  const ref = FBX.db.collection(op.c).doc(String(op.id));
+  const data = Object.assign({}, op.data || {}, { v: (Number(op.ver) || 0) + 1 });
+  // قراءة المستند مسموحة لصاحبه وحده: نجاحها يعني أن الرقم مستخدم، فنقارن الصف لنعرف
+  // هل هو صفّنا الذي ضاعت لقطته، أم رقم أخذه سجل آخر
+  return ref.get().then(
+    sn => {
+      if (!sn || !sn.exists) return fbNewSet(ref, data);
+      const server = sn.data() || {}, d = op.data || {};
+      const ours = op.c === 'orders'
+        ? (String(server.num) === String(d.num) && Number(server.merchantId) === Number(d.merchantId))
+        : op.c === 'pickups' ? (Number(server.merchantId) === Number(d.merchantId) && String(server.ts) === String(d.ts))
+          : op.c === 'edits' ? (Number(server.orderId) === Number(d.orderId) && String(server.ts) === String(d.ts))
+            : true;
+      return ours ? { conflict: true, lostBase: true } : { conflict: true, taken: true };
+    },
+    () => fbNewSet(ref, data)
+  );
+}
 // إرسال مستند واحد: لا يكتب فوق تغيير جهاز آخر، بل يدمج حقوله هو فقط
 function fbPushDoc(op) {
   const f = FBX.db;
@@ -5570,6 +5598,13 @@ function fbPushDoc(op) {
       row.at = firebase.firestore.FieldValue.serverTimestamp();
     } else { delete row.at; }
     return ref.set(row, { merge: false }).then(() => ({ ok: true, data: row }));
+  }
+  // الإنشاء من دور لا يقرأ المجموعة كاملة لا يمر بمعاملة تقرأ المستند أولًا
+  if (!op.del && !op.base && op.c !== 'settings' && me && !FB_BACKOFFICE[me.fbRole]) {
+    return fbPushNew(op).then(r => {
+      if (r && r.ok && r.data) FBX.ver[key] = Number(r.data.v) || 0;
+      return r;
+    });
   }
   const baseV = Number(op.ver) || 0;
   return f.runTransaction(tx => tx.get(ref).then(s => {
@@ -5655,6 +5690,8 @@ async function fbFlush() {
         done.push(op);
         if (r && r.merged) merged.push(op);
         if (r && r.taken) { renumberRow(op); done.push(op); continue; }
+        // رفض الكتابة بلا قراءة سابقة: المستند لسجل آخر أو الحقول لا تُقبل — يُعرض الرفض ولا يُعاد الرقم
+        if (r && r.blindDenied) { await refusedWrite(op, r.blindDenied, true); done.push(op); continue; }
         if (r && r.lostBase) { await refusedWrite(op, null, true); done.push(op); continue; }
         if (r && r.conflict && op.del) {
           // السجل تغيّر على جهاز آخر: لا يُحذف بلا مراجعة، ويُعرض ذلك للفاعل

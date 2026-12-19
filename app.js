@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.69';
+const BUILD = '2026-12-15.71';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -5557,6 +5557,7 @@ function fbDiff() {
     const rows = c === 'directory' ? fbDirRows() : (db[c] || []);
     rows.forEach(x => {
       const id = fbKey(c, x);
+      if (FBX.hold && FBX.hold[c + '/' + id]) return;   // مسودة رفضها الخادم: لا تُرسل حتى يطلب المستخدم
       if (cur[id] !== old[id] && cur[id] != null) ops.push({ c: c, id: id, u: (me && me.uid) || '', base: old[id] ? JSON.parse(old[id]) : null, ver: FBX.ver[c + '/' + id] || 0, data: JSON.parse(cur[id]) });
     });
     if (c !== 'directory') Object.keys(old).forEach(id => {
@@ -5783,6 +5784,7 @@ async function fbFlush() {
         }
         if (r && r.conflict) failed.push(op);
         else if (op.del) { afterDelete(op); delete FBX.snap[op.c][op.id]; }
+        if (FBX.hold) delete FBX.hold[op.c + '/' + op.id];
         if (FBX.newIds && FBX.newIds[String(op.id)]) delete FBX.newIds[String(op.id)];
         else if (op.c === 'settings') FBX.snap.settings = JSON.stringify(op.data);
         else FBX.snap[op.c][op.id] = JSON.stringify(op.data);
@@ -5826,7 +5828,7 @@ async function fbFlush() {
   }
 }
 // كتابة رفضتها القواعد نهائيًا: لا تُعاد المحاولة، ويُعرض ما على السيرفر فعلاً
-function syncNote(text, restoreId) {
+function syncNote(text, restoreId, retryKey) {
   let el = document.getElementById('syncNote');
   if (!el) {
     el = document.createElement('div');
@@ -5842,17 +5844,29 @@ function syncNote(text, restoreId) {
       if (!id) return;
       restoreDraft(Number(id));
     };
+    const rb2 = document.createElement('button'); rb2.id = 'syncNoteRetry'; rb2.textContent = 'حاول مرة أخرى';
+    rb2.style.cssText = 'background:#fff;color:#7a1d1d;border:0;border-radius:6px;padding:5px 12px;cursor:pointer;font:inherit';
+    rb2.onclick = function () {
+      const k = el.getAttribute('data-retry');
+      el.hidden = true;
+      if (!k) return;
+      if (FBX.hold) delete FBX.hold[k];
+      render();
+      fbQueue(true);
+    };
     const cb = document.createElement('button'); cb.textContent = 'إخفاء';
     cb.style.cssText = 'background:transparent;color:#fff;border:1px solid #fff6;border-radius:6px;padding:5px 12px;cursor:pointer;font:inherit';
     cb.onclick = function () { el.hidden = true; };
-    box.appendChild(rb); box.appendChild(cb);
+    box.appendChild(rb); box.appendChild(rb2); box.appendChild(cb);
     el.appendChild(t); el.appendChild(box);
     document.body.appendChild(el);
   }
   el.hidden = false;
   el.setAttribute('data-restore', restoreId ? String(restoreId) : '');
+  el.setAttribute('data-retry', retryKey ? String(retryKey) : '');
   document.getElementById('syncNoteText').textContent = text;
   document.getElementById('syncNoteRestore').hidden = !restoreId;
+  document.getElementById('syncNoteRetry').hidden = !retryKey;
 }
 // مسودة التعديل المرفوض: تعود للحقول كما كتبها المستخدم، ولا تُرسل قبل أن يراها
 function restoreDraft(id) {
@@ -5977,6 +5991,19 @@ function refusedWrite(op, err, force) {
   const ref = op.c === 'settings' ? FBX.db.doc('settings/main') : FBX.db.collection(op.c).doc(String(op.id));
   return ref.get().then(sn => {
     const server = sn && sn.exists ? (sn.data() || {}) : null;
+    // إنشاء رفضه الخادم: الصف يبقى على الشاشة كما كتبه المستخدم، ولا يُعاد إرساله إلا بضغطه
+    if (!op.base && !op.del && denied && !server) {
+      FBX.hold = FBX.hold || {};
+      const keepRows = db[op.c] || [];
+      const keepI = keepRows.findIndex(x => String(fbKey(op.c, x)) === String(op.id));
+      FBX.hold[op.c + '/' + op.id] = JSON.parse(JSON.stringify(keepI >= 0 ? keepRows[keepI] : (op.data || {})));
+      if (FBX.snap[op.c]) delete FBX.snap[op.c][op.id];
+      save();
+      syncNote('لم يُحفظ ' + label + ' على الخادم. ما كتبته ما زال على الشاشة — راجعه ثم اضغط «حاول مرة أخرى».', 0, op.c + '/' + op.id);
+      if (typeof uiToast === 'function') uiToast('لم يُحفظ ' + label + '. ما كتبته ما زال على الشاشة.', 'bad');
+      render();
+      return true;
+    }
     if (op.c === 'orders') {
       const i = (db.orders || []).findIndex(x => String(x.id) === String(op.id));
       if (server) {
@@ -6419,6 +6446,13 @@ async function fbLoadAll() {
       attemptReasons: ATT_DEFAULT.slice(), returnReasons: RET_DEFAULT.slice()
     }, st || {})
   };
+  // مسودة رفضها الخادم تعود إلى الشاشة بعد أي تحديث، فلا يضيع ما كتبه المستخدم
+  Object.keys(FBX.hold || {}).forEach(k => {
+    const parts = k.split('/'), c = parts[0], id = parts.slice(1).join('/');
+    if (!db[c] || !Array.isArray(db[c])) return;
+    if (db[c].some(x => String(fbKey(c, x)) === String(id))) return;
+    db[c].unshift(Object.assign({}, FBX.hold[k], { id: Number(id) || id }));
+  });
   if (!db.branches.length) db.branches = [{ id: 1, name: 'الجيزة', main: true }];
   if (Array.isArray(db.settings.attemptReasons)) db.settings.attemptReasons = fixReasons(db.settings.attemptReasons);
   if (Array.isArray(db.settings.returnReasons)) db.settings.returnReasons = fixReasons(db.settings.returnReasons);
@@ -6440,6 +6474,11 @@ async function fbLoadAll() {
     rows.forEach(x => { FBX.ver[c + '/' + fbKey(c, x)] = Number(x.v) || 0; });
   });
   FBX.snap = fbSnapshot();
+  // المسودة المحجوزة لا تدخل بصمة «ما أُرسل»، فتُرسل عند رفع الحجز
+  Object.keys(FBX.hold || {}).forEach(k => {
+    const parts = k.split('/');
+    if (FBX.snap[parts[0]]) delete FBX.snap[parts[0]][parts.slice(1).join('/')];
+  });
   // دليل قديم بلا هاتف/محافظة/عنوان للتاجر: نكمل الصفوف الناقصة في أول اتصال
   if (me && FB_BACKOFFICE[me.fbRole]) {
     // صفوف دليل بلا مستخدم (حساب محذوف): تُزال تلقائيًا حتى لا يبقى اسم في الدليل

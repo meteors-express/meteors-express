@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.82';
+const BUILD = '2026-12-15.83';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -1047,6 +1047,28 @@ function applyPend() {
     line.style.cssText = 'grid-column:1/-1;margin:8px 0 0;padding:10px 12px;border-radius:8px;background:#1c5c3a;color:#fff;font-weight:600';
     f.appendChild(line);
   }
+  if (p && p.unknown) {
+    if (btn) { btn.disabled = true; btn.textContent = 'بانتظار التأكيد'; btn.__guard = 1; }
+    line.style.background = '#7a1d1d';
+    line.hidden = false;
+    line.textContent = 'لم يصل تأكيد الحفظ. قد تكون الشحنة حُفظت. تحقق من قائمة الشحنات قبل أي محاولة أخرى. ';
+    const cb = document.createElement('button'); cb.type = 'button'; cb.id = 'pendCheck'; cb.className = 'mini'; cb.textContent = 'راجع الشحنات';
+    cb.style.cssText = 'margin:0 6px;padding:6px 12px;border-radius:6px;border:0;cursor:pointer;font:inherit';
+    cb.onclick = function () {
+      const k = (menuFor(me).filter(function (m) { return m[1].indexOf('شحن') >= 0; })[0] || [db.view])[0];
+      db.view = k; render();
+    };
+    const nb = document.createElement('button'); nb.type = 'button'; nb.id = 'pendNew'; nb.className = 'mini'; nb.textContent = 'فتح نموذج جديد';
+    nb.style.cssText = 'padding:6px 12px;border-radius:6px;border:0;cursor:pointer;font:inherit';
+    nb.onclick = function () {
+      // إقرار صريح بأن المحاولة السابقة قد تكون وصلت: يُفتح النموذج فارغًا
+      PEND['f'] = null; delete PEND['f'];
+      const ff = document.querySelector('#f'); if (ff) ff.__busy = 0;
+      render();
+    };
+    line.appendChild(cb); line.appendChild(nb);
+    return;
+  }
   if (p) {
     if (btn) { btn.disabled = true; btn.textContent = p.txt; btn.__guard = 1; }
     const secs = Math.round((Date.now() - p.since) / 1000);
@@ -1854,10 +1876,14 @@ function printCourierSettlement(id) {
   window.print();
 }
 
+// الصلاحيات من مصدر واحد: FB_PERMS بحسب دور فايربيس، وهو نفسه الذي تفحصه can()
 function permsOf(u) {
   if (!u) return [];
-  if (u.perms) return u.perms;
-  if (u.role === 'merchant') return MPERMS_DEFAULT.slice();
+  if (Array.isArray(u.perms) && u.perms.length) return u.perms;
+  if (u.role === 'merchant' || u.fbRole === 'merchant') return MPERMS_DEFAULT.slice();
+  const byFb = FB_PERMS[u.fbRole || ''];
+  if (byFb && byFb.length) return byFb.slice();
+  if (u.role === 'manager') return ROLE_PERMS.manager.slice();
   return ROLE_PERMS[u.role] || [];
 }
 function can(k) {
@@ -4924,7 +4950,8 @@ onSubmit(async e => {
       const uKey = userIn || '';
       const dupe = db.users.some(u => (pKey && u.phone && normPhone(u.phone) === normPhone(pKey)) || (uKey && String(u.username || '').toLowerCase() === uKey));
       if (dupe) { alert(pKey && db.users.some(u => u.phone && normPhone(u.phone) === normPhone(pKey)) ? 'رقم الهاتف مستخدم بالفعل لحساب آخر.' : 'اسم المستخدم مستخدم بالفعل.'); return; }
-      const perms = reqPerms.slice();
+      // بلا تحديد يدوي: صلاحيات الدور من نفس خريطة الفحص، فلا يعمل الموظف الجديد بلا شاشات
+      const perms = reqPerms.length ? reqPerms.slice() : (FB_PERMS[role] || []).slice();
       const recIn = Number(f.get('urecid')) || 0;
       const newId = recIn || uid();
       const btn = e.target.querySelector('button[type="submit"]');
@@ -4968,7 +4995,7 @@ onSubmit(async e => {
     const u = { id: id, name: name, user: dUser || ('user' + id), pass: '1234', role: role, branch: Number(f.get('ubranch')) || 1, on: true, phone: dPhone, username: dUser, addRoles: [], createdBy: me.id };
     if (role === 'merchant') { u.priceList = 0; u.terms = ''; u.perms = MPERMS_DEFAULT.slice(); }
     else if (reqPerms.length) u.perms = reqPerms.slice();
-    else if (ROLE_PERMS[role]) u.perms = ROLE_PERMS[role].slice();
+    else u.perms = (FB_PERMS[role] || FB_PERMS.warehouse).slice();
     if (role === 'sales') { u.comm = { mode: 'percent', value: 0 }; }
     db.users.push(u);
     logAct('أضاف مستخدم ' + name + ' (' + ROLE[role] + ')' + (u.perms ? ' بصلاحيات: ' + u.perms.length : ''));
@@ -5236,6 +5263,16 @@ function onSubmit(fn) {
     let settled = false;
     const release = function (unknown) {
       if (settled) return;
+      // المهلة لا تفتح الزر: الكتابة قد تصل، فالنقرة الثانية تصنع بوليصة مكررة.
+      // يبقى مقفولًا ومعه مخرجان صريحان، ويُفتح وحده إذا وصل الجواب بعد ذلك
+      if (unknown) {
+        clearTimeout(tm);
+        PEND[f.id] = { unknown: 1, since: Date.now() };
+        try { applyPend(); } catch (e1) { }
+        loadEnd();
+        pageNotice('bad', guardMsg());
+        return;
+      }
       settled = true;
       clearTimeout(tm);
       f.__busy = 0;
@@ -5243,7 +5280,6 @@ function onSubmit(fn) {
       if (btn && document.body.contains(btn)) { btn.disabled = false; btn.textContent = prev; btn.__guard = 0; }
       try { applyPend(); } catch (e1) { }
       loadEnd();
-      if (unknown) pageNotice('bad', guardMsg());
     };
     const tm = setTimeout(function () { release(true); }, guardSecs() * 1000);
     try {
@@ -6942,7 +6978,8 @@ async function fbSession(u) {
   me = Object.assign({}, d, {
     uid: u.uid, fbRole: fbRole, id: Number(d.id) || 0,
     role: FB_APP_ROLE[fbRole] || 'staff',
-    perms: Array.isArray(d.perms) ? d.perms : (FB_PERMS[fbRole] || []),
+    // مصفوفة فارغة في مستند قديم = صلاحيات الدور، لا «بلا صلاحيات»
+    perms: (Array.isArray(d.perms) && d.perms.length) ? d.perms : (FB_PERMS[fbRole] || []).slice(),
     on: true, name: d.name || u.email
   });
   resetLock();

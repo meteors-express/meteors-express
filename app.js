@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.64';
+const BUILD = '2026-12-15.65';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -4371,6 +4371,7 @@ document.addEventListener('click', async e => {
     }));
     const fin = nums => {
       drafts.forEach((d2, i) => db.orders.push(withMerchant(Object.assign({}, d2, { num: nums[i] }))));
+      fbMarkSent('orders', db.orders.slice(-drafts.length));
       const n = drafts.length;
       db.imp = { items: [], bad: 0, done: n, error: '' };
       logAct('استورد ' + n + ' بوليصة من ملف CSV');
@@ -4527,6 +4528,7 @@ document.addEventListener('submit', async e => {
     };
     const done = nums => {
       db.orders.push(withMerchant(Object.assign({}, draft, { num: nums[0] })));
+      fbMarkSent('orders', [db.orders[db.orders.length - 1]]);
       logAct('رفع بوليصة ' + code(db.orders[db.orders.length - 1]) + ' لـ ' + userName(merchantId) + (canFee() ? ' بمبلغ ' + money(feeOut) : ''));
       notify(['manager', 'staff'], 'بوليصة جديدة من ' + (me.role === 'merchant' ? me.name : userName(merchantId)) +
         (canFee() && listFee && feeOut !== listFee ? ' — سعر شحن مخصص ' + money(feeOut) + ' بدل ' + money(listFee) : ''));
@@ -5442,6 +5444,17 @@ function uidOf(id) {
 }
 // الشكل الذي يُكتب في Firestore (بدون كلمات مرور، وبمعرّفات المالك والمندوب للمطابقة)
 // اسم التاجر وهاتفه يُكتبان على الشحنة نفسها عند الإنشاء، فلا يحتاج المندوب قراءة ملفات التجار
+// مستندات كُتبت على السيرفر داخل معاملتها (إنشاء الشحنات): تُسجَّل كمرسلة فورًا،
+// فلا يراها الفرق إنشاءً جديدًا في الإرسال التالي ويطلب كتابتها مرة أخرى
+function fbMarkSent(c, rows) {
+  if (!FBX || !FBX.snap || !FBX.snap[c]) return;
+  (rows || []).forEach(x => {
+    if (!x) return;
+    const id = fbKey(c, x);
+    FBX.snap[c][id] = JSON.stringify(fbDoc(c, x));
+    FBX.ver[c + '/' + id] = 0;
+  });
+}
 function withMerchant(d) {
   const u = (db.users || []).find(x => Number(x.id) === Number(d.merchantId)) || {};
   return Object.assign({}, d, { merchantName: String(u.name || d.merchantName || '').trim(), merchantPhone: String(u.phone || d.merchantPhone || '').trim() });
@@ -5557,6 +5570,11 @@ function fbPersistNow() {
 // إنشاء مستند لدور لا يقرأ مجموعته (تاجر أو مندوب): القواعد تسمح له بقراءة مستنده هو فقط،
 // فقراءة مستند غير موجود تُرفض ويُرفض معها كل الإرسال. الإنشاء هنا يُكتب بلا قراءة سابقة،
 // والخادم هو من يحكم: نجحت الكتابة فالمستند أُنشئ، ورُفضت فالرقم ليس لنا أو الحقول لا تُقبل
+// هل المستند على السيرفر هو نفسه ما أرسلناه؟ (النسخة ووقت الخادم يتغيّران بحقّهما)
+function fbSameRow(mine, server) {
+  if (!server) return false;
+  return Object.keys(mine || {}).every(k => k === 'v' || k === 'at' || JSON.stringify(mine[k]) === JSON.stringify(server[k]));
+}
 function fbNewSet(ref, data) {
   return ref.set(data, { merge: false }).then(
     () => ({ ok: true, data: data }),
@@ -5577,6 +5595,8 @@ function fbPushNew(op) {
         : op.c === 'pickups' ? (Number(server.merchantId) === Number(d.merchantId) && String(server.ts) === String(d.ts))
           : op.c === 'edits' ? (Number(server.orderId) === Number(d.orderId) && String(server.ts) === String(d.ts))
             : true;
+      // صفّنا نفسه على السيرفر كما أرسلناه: الإنشاء وصل، فلا رفض ولا إعادة ترقيم
+      if (ours && fbSameRow(d, server)) return { ok: true, adopted: true, data: server };
       return ours ? { conflict: true, lostBase: true } : { conflict: true, taken: true };
     },
     () => fbNewSet(ref, data)
@@ -5629,6 +5649,7 @@ function fbPushDoc(op) {
         : op.c === 'pickups' ? (Number(server.merchantId) === Number(d.merchantId) && String(server.ts) === String(d.ts))
           : op.c === 'edits' ? (Number(server.orderId) === Number(d.orderId) && String(server.ts) === String(d.ts))
             : true;
+      if (ours && fbSameRow(d, server)) return { ok: true, adopted: true, data: server };   // الإنشاء وصل فعلًا
       if (ours) return { conflict: true, lostBase: true };   // تعديل بلا لقطة: تعارض نسخة
       return { conflict: true, taken: true };                // رقم مستخدم: نأخذ رقمًا جديدًا
     }

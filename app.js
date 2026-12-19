@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.71';
+const BUILD = '2026-12-15.72';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -306,7 +306,12 @@ function daysSince(ts) {
 }
 const code = o => 'SH' + String(o.num || 0).padStart(5, '0');
 function numStart() { return Math.max(1, Number((db.settings && db.settings.numStart) || 1) || 1); }
-function nextNum() { return Math.max(numStart() - 1, db.orders.reduce((a, x) => Math.max(a, x.num || 0), 0)) + 1; }
+function nextNum() {
+  // الترقيم يبدأ من numStart كل سنة: أعلى رقم في سنة الشحنة نفسها فقط
+  const y = yearNow();
+  const same = (db.orders || []).filter(x => orderYear(x) === y);
+  return Math.max(numStart() - 1, same.reduce((a, x) => Math.max(a, x.num || 0), 0)) + 1;
+}
 // ترقيم الطلبات: على الجهاز كما هو، وعلى Firestore بمعاملة واحدة حتى لا يتعارض مستخدمان
 function numsLocal(n) { const out = []; for (let i = 0; i < n; i++) out.push(nextNum() + i); return out; }
 function companyId() { return String((db.settings && db.settings.companyId) || 'main'); }
@@ -336,12 +341,19 @@ function fbCreateChunk(drafts) {
         taken.code = 'id-taken';
         throw taken;
       }
-      const last = d.exists ? (Number(d.data().last) || 0) : 0;
-      const base = Math.max(last, numStart() - 1);
+      const cd = d.exists ? (d.data() || {}) : {};
+      // سنة العدّاد هي الحكم: جهاز بساعة متأخرة لا يصرف أرقام سنة مضت بعد أن صرف غيره أرقام السنة الجديدة
+      const cy = Number(cd.year) || 0;
+      const y = Math.max(yearNow(), cy);
+      const sameYear = cy === y;
+      const yLast = sameYear ? (Number(cd.yLast) || 0) : (cy ? 0 : (Number(cd.last) || 0));
+      const base = Math.max(yLast, numStart() - 1);
       const nums = drafts.map((_, i) => base + i + 1);
-      tx.set(cref, { last: base + drafts.length }, { merge: true });
+      // last يبقى تصاعديًا لأن القواعد ترفض إنقاصه؛ الرقم الفعلي يأتي من yLast داخل السنة
+      tx.set(cref, { last: Math.max(Number(cd.last) || 0, base + drafts.length), year: y, yLast: base + drafts.length }, { merge: true });
       drafts.forEach((dr, i) => {
-        const full = Object.assign({}, dr, { num: nums[i] });
+        const full = Object.assign({}, dr, { num: nums[i], y: y });
+        dr.y = y;
         tx.set(FBX.db.collection('orders').doc(String(dr.id)), fbDoc('orders', full), { merge: false });
       });
       return nums;
@@ -391,6 +403,19 @@ function codeHit(o, q) {
 function now() {
   const d = new Date(), p = n => String(n).padStart(2, '0');
   return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+}
+// سنة الشحنة: تُكتب مع الشحنة، وتُستنتج من تاريخ أول حركة للسجلات القديمة
+function yearNow() { return Number(String(now()).slice(0, 4)) || 0; }
+function orderYear(o) {
+  const y = Number(o && o.y);
+  if (y) return y;
+  const t = (o && o.hist && o.hist[0] && o.hist[0].ts) || (o && o.ts) || '';
+  return Number(String(t).slice(0, 4)) || 0;
+}
+// شارة السنة تظهر فقط على شحنة ليست من السنة الحالية، فلا يتشابه SH00130 من سنة بأخرى
+function yearTag(o) {
+  const y = orderYear(o);
+  return (y && y !== yearNow()) ? ' <span class="mchip">' + y + '</span>' : '';
 }
 
 let FB_ONLINE = false;   // true بعد الدخول على Firebase
@@ -1146,7 +1171,7 @@ function table(list, pick) {
   const shown = list.length > cap ? list.slice(0, cap) : list;
   const head = '<tr>' + (pick ? '<th class="pickcol">تحديد</th>' : '') + '<th>البوليصة</th><th>التاجر</th><th>المستلم</th><th>المحافظة</th><th>التحصيل</th><th>الحالة</th><th>المندوب</th><th>آخر حركة</th><th></th></tr>';
   const body = shown.map(o =>
-    '<tr>' + (pick ? '<td class="pickcell"><input type="checkbox" class="pick" data-pickgrp="ship" data-wpick="' + o.id + '"></td>' : '') + '<td class="mono">' + code(o) + (searchQ ? '<span class="mchip">' + matchField(o, searchQ) + '</span>' : '') + '</td><td>' + userName(o.merchantId) + '</td><td>' + o.cust.name + '</td><td>' + o.cust.gov + '</td><td>' + money(o.cod) + '</td>' +
+    '<tr>' + (pick ? '<td class="pickcell"><input type="checkbox" class="pick" data-pickgrp="ship" data-wpick="' + o.id + '"></td>' : '') + '<td class="mono">' + code(o) + yearTag(o) + (searchQ ? '<span class="mchip">' + matchField(o, searchQ) + '</span>' : '') + '</td><td>' + userName(o.merchantId) + '</td><td>' + o.cust.name + '</td><td>' + o.cust.gov + '</td><td>' + money(o.cod) + '</td>' +
     '<td><span class="chip s-' + STATES.indexOf(o.state) + '">' + o.state + '</span>' + (o.needFollow ? '<i class="sub2 pending">متابعة مبيعات</i>' : '') + '</td><td>' + (o.courierId ? userName(o.courierId) : '—') + '</td>' +
     '<td class="mono">' + lastMove(o) + '</td>' +
     '<td><button class="mini" data-open="' + o.id + '">فتح</button>' +
@@ -2097,7 +2122,7 @@ function deliverForm(x) {
     '<button class="mini" type="button" data-delcancel="1">إلغاء</button></form>';
 }
 function detail(o) {
-  const m = merInfo(o.merchantId, o);let h = '<div class="head"><h2>شحنة ' + code(o) + '</h2><p><button class="mini" data-go="' + (me.role === 'merchant' ? 'mdash' : me.role === 'courier' ? 'cdash' : me.role === 'cs' ? 'csdash' : 'ship') + '">رجوع</button> <button class="mini" data-print="' + o.id + '">طباعة البوليصة</button></p></div>';
+  const m = merInfo(o.merchantId, o);let h = '<div class="head"><h2>شحنة ' + code(o) + yearTag(o) + '</h2><p><button class="mini" data-go="' + (me.role === 'merchant' ? 'mdash' : me.role === 'courier' ? 'cdash' : me.role === 'cs' ? 'csdash' : 'ship') + '">رجوع</button> <button class="mini" data-print="' + o.id + '">طباعة البوليصة</button></p></div>';
   if (db.edit === o.id && canEditOrder(o)) return h + editForm(o) + histBox(o);
   if (o.state === 'فقدت' && o.lost) {
     h += '<div class="alert warn">شحنة مفقودة: ' + esc(o.lost.reason) + ' — سُجّلت بواسطة ' + esc(o.lost.by) + ' في ' + esc(String(o.lost.ts || '').slice(0, 16)) +
@@ -4390,7 +4415,7 @@ document.addEventListener('click', async e => {
       cust: { name: x.name, phone: x.phone, phone2: x.phone2 || '', gov: x.gov, area: x.area || '', addr: x.addr },
       desc: x.desc || '',
       cod: x.cod, fee: x.fee, state: 'مرفوع', courierId: 0, branchId: me.branch || 1, moveTo: 0, reason: '', cash: 0, paid: 0, attempts: [],
-      hist: [{ ts: now(), by: me.name, text: 'رفع بوليصة من ملف استيراد' }]
+      y: yearNow(), hist: [{ ts: now(), by: me.name, text: 'رفع بوليصة من ملف استيراد' }]
     }));
     const fin = nums => {
       drafts.forEach((d2, i) => db.orders.push(withMerchant(Object.assign({}, d2, { num: nums[i] }))));
@@ -4547,7 +4572,7 @@ document.addEventListener('submit', async e => {
       cust: { name: f.get('cname'), phone: ph1, phone2: ph2, gov: f.get('cgov'), area: String(f.get('carea') || '').trim(), addr: f.get('caddr') },
       desc: String(f.get('desc') || '').trim(),
       cod: Number(f.get('cod')) || 0, fee: feeOut, state: 'مرفوع', courierId: 0, branchId: me.branch || 1, moveTo: 0, reason: '', cash: 0, paid: 0, attempts: [],
-      hist: [{ ts: now(), by: me.name, text: 'تم رفع البوليصة' }]
+      y: yearNow(), hist: [{ ts: now(), by: me.name, text: 'تم رفع البوليصة' }]
     };
     const done = nums => {
       db.orders.push(withMerchant(Object.assign({}, draft, { num: nums[0] })));

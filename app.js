@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-16.101';
+const BUILD = '2026-12-20.1';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -2937,7 +2937,7 @@ function page() {
         '<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:14px">' +
         '<div class="stat"><b>' + created.length + '</b><span>بوالص جديدة</span></div>' +
         '<div class="stat"><b>' + delivered.length + '</b><span>تسليمات</span></div>' +
-        '<div class="stat"><b>' + money(sum(delivered, x => x.cod)) + '</b><span>التحصيل من المناديب</span></div>' +
+        '<div class="stat"><b>' + money(sum(delivered, x => collOf(x))) + '</b><span>التحصيل من المناديب</span></div>' +
         (canFee() ? '<div class="stat"><b>' + money(sum(delivered, x => x.fee)) + '</b><span>إجمالي شحن ' + dl + '</span></div>' : '') +
         (me.role === 'manager' ? '<div class="stat"><b>' + cashToday.length + '</b><span>تحصيل تم تأكيده من المندوبين</span></div>' : '') +
         (canFee() ? '<div class="stat"><b>' + money(sum(paidToday, x => payNet(x))) + '</b><span>دُفع للتجار</span></div>' : '') +
@@ -2947,7 +2947,7 @@ function page() {
         liveUsers().filter(u => u.role === 'courier').map(u => {
           const dl = delivered.filter(x => x.courierId === u.id);
           const held = o.filter(x => x.courierId === u.id && x.state === 'تم التسليم' && !x.cash && !x.holder);
-          return '<tr><td>' + u.name + '</td><td>' + dl.length + '</td><td>' + money(sum(dl, x => x.cod)) + '</td><td>' + money(sum(held, x => x.cod)) + '</td></tr>';
+          return '<tr><td>' + u.name + '</td><td>' + dl.length + '</td><td>' + money(sum(dl, x => collOf(x))) + '</td><td>' + money(sum(held, x => collOf(x))) + '</td></tr>';
         }).join('') + '</table></div>' : '') +
         '<div class="head" style="margin-top:18px"><h2>بوالص ' + (single ? 'اليوم' : 'الفترة') + '</h2></div>' +
         (created.length ? '<div class="tablewrap"><table class="tb"><tr><th>البوليصة</th><th>التاجر</th><th>العميل</th><th>تحصيل</th><th>الحالة</th></tr>' +
@@ -3455,7 +3455,7 @@ function page() {
       const pend = all.filter(x => pendingEdit(x.id));
       const notes = [];
       if (pend.length) notes.push(['info', cnt(pend.length, 'طلب تعديل', 'طلبين تعديل', 'طلبات تعديل') + ' بانتظار موافقة الشركة', '']);
-      if (notIn.length) notes.push(['info', cnt(notIn.length, 'طلب', 'طلبان', 'طلبات') + ' ما زال مرفوعًا ولم تستلمه الشركة', '<button class="mini" data-mf="مرفوع">اعرض</button>']);
+      if (notIn.length) notes.push(['info', cnt(notIn.length, 'شحنة', 'شحنتان', 'شحنات') + ' ما زالت مرفوعة ولم تستلمها الشركة', '<button class="mini" data-mf="مرفوع">اعرض</button>']);
       if (attn.length) notes.push(['warn', cnt(attn.length, 'طلب', 'طلبان', 'طلبات') + ' عليها محاولات تسليم ولم تُسلَّم بعد', '<button class="mini" data-mf="قيد التوصيل">اعرض</button>']);
       if (back.length) notes.push(['info', cnt(back.length, 'مرتجع', 'مرتجعين', 'مرتجعات') + ' في الطريق إليك', '<button class="mini" data-mf="قيد المرتجع">اعرض</button>']);
       if (due > 0 && canFee()) notes.push(['info', 'الباقي لك عند الشركة ' + money(due), '<button class="mini" data-go="macc">الحسابات</button>']);
@@ -4064,6 +4064,7 @@ document.addEventListener('click', async e => {
     list.forEach(x => {
       x.courierId = cid; x.state = 'قيد التوصيل';
       x.hist.push({ ts: now(), by: me.name, text: 'سُلّمت للمندوب ' + cu.name });
+      notify(['merchant'], 'شحنتك ' + code(x) + ' خرجت مع المندوب ' + cu.name, [x.merchantId]);
     });
     notify(['courier'], 'معك ' + cnt(list.length, 'شحنة واحدة', 'شحنتين', 'شحنات') + ' جديدة من المكتب', [cid]);
     notify(['manager'], 'المكتب سلّم ' + cnt(list.length, 'شحنة واحدة', 'شحنتين', 'شحنات') + ' للمندوب ' + cu.name);
@@ -7080,7 +7081,7 @@ async function fbLoadAll() {
     if (db[c].some(x => String(fbKey(c, x)) === String(id))) return;
     db[c].unshift(Object.assign({}, FBX.hold[k], { id: Number(id) || id }));
   });
-  if (!db.branches.length) db.branches = [{ id: 1, name: 'الجيزة', main: true }];
+  if (!db.branches.some(b => Number(b.id) === 1)) db.branches.unshift({ id: 1, name: 'الجيزة', main: !db.branches.some(b => b.main) });
   if (Array.isArray(db.settings.attemptReasons)) db.settings.attemptReasons = fixReasons(db.settings.attemptReasons);
   if (Array.isArray(db.settings.returnReasons)) db.settings.returnReasons = fixReasons(db.settings.returnReasons);
   // الأحدث أولًا في السجلات، فلا يتغير ترتيبها بعد التحديث الهادئ

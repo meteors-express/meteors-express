@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.75';
+const BUILD = '2026-12-15.79';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -4610,8 +4610,12 @@ document.addEventListener('submit', async e => {
       logAct('رفع بوليصة ' + code(db.orders[db.orders.length - 1]) + ' لـ ' + userName(merchantId) + (canFee() ? ' بمبلغ ' + money(feeOut) : ''));
       notify(['manager', 'staff'], 'بوليصة جديدة من ' + (me.role === 'merchant' ? me.name : userName(merchantId)) +
         (canFee() && listFee && feeOut !== listFee ? ' — سعر شحن مخصص ' + money(feeOut) + ' بدل ' + money(listFee) : ''));
-      db.view = me.role === 'merchant' ? 'mdash' : 'ship';
+      // يبقى على نموذج البوليصة: الكاتب يُدخل بوليصات متتالية بلا إعادة تحميل ولا فقد مؤشر
+      db.view = me.role === 'merchant' ? 'mnew' : 'new';
       render();
+      pageNotice('ok', 'تم حفظ الشحنة ' + code(db.orders[db.orders.length - 1]) + ' — النموذج جاهز للتالية.');
+      const first = document.querySelector('#f [name="cname"]');
+      if (first) setTimeout(function () { try { first.focus(); } catch (e) { } }, 60);
     };
     const btn = e.target.querySelector('button[type="submit"]');
     const old = btn ? btn.textContent : '';
@@ -4634,6 +4638,9 @@ document.addEventListener('submit', async e => {
       .catch(err => {
         console.warn('create order', (err && (err.code || err.message)) || err);
         fail('لم يُحفظ الطلب. توقف الاتصال أو الخدمة — بياناتك ما زالت في النموذج، اضغط «حاول مرة أخرى».');
+        pageNotice('bad', 'لم تُحفظ الشحنة. بياناتك ما زالت في النموذج — اضغط «حاول مرة أخرى».', {
+          retry: function () { const b = document.querySelector('#orderErr [data-retryorder]'); if (b) b.click(); }
+        });
       });
     return;
   }
@@ -4683,6 +4690,7 @@ document.addEventListener('submit', async e => {
       db.edits.unshift({ id: uidDoc(), ts: now(), orderId: x.id, merchantId: me.id, by: me.name, byId: me.id, status: 'pending', fields: fields, note: ch.join(' | ') });
       logAct('طلب تعديل على ' + code(x) + ' من ' + me.name + ': ' + ch.join(' | '));
       notify(['manager', 'staff'], 'طلب تعديل من ' + me.name + ' على ' + code(x) + ' — بانتظار الموافقة');
+      pageNotice('ok', 'تم إرسال طلب التعديل على ' + code(x) + ' — بانتظار موافقة الشركة.');
       db.edit = 0; db.view = 'mdash'; render();
       alert('أُرسل طلبك إلى الشركة وهو بانتظار الموافقة. يبقى الطلب كما هو حتى تتم الموافقة.');
       return;
@@ -4770,6 +4778,7 @@ document.addEventListener('submit', async e => {
       logAct('أقفل يوم ' + date + ' — معدود ' + money(counted) + '، متوقع ' + money(d.expected) + '، فرق ' + money(diff));
       notify(['manager'], 'إقفال يوم ' + date + ' — فرق ' + money(diff));
       render();
+      pageNotice('ok', 'تم إقفال يوم ' + date + '.');
     });
     render(); return;
   }
@@ -4897,6 +4906,7 @@ document.addEventListener('submit', async e => {
           db.users.push(u);
           logAct('أضاف مستخدم ' + name + ' (' + FB_ROLE_LABEL[role] + ')' + (perms.length ? ' بصلاحيات: ' + perms.length : ''));
           notify(['manager'], 'مستخدم جديد: ' + name + ' — ' + FB_ROLE_LABEL[role]);
+          pageNotice('ok', 'تم حفظ المستخدم ' + name + '.');
           render();
         });
       }).catch(err => { reset(); alert(fbUserErr(err)); });
@@ -5079,7 +5089,9 @@ document.addEventListener('submit', async e => {
       console.info('طلب استلام: merchantId=' + row.merchantId + ' (' + typeof row.merchantId + ') · me.id=' + me.id + ' (' + typeof me.id + ') · أنا=' + me.name + ' · الحقول=' + JSON.stringify(row));
     } catch (e2) { }
     notify(['manager', 'staff'], 'طلب استلام من ' + me.name);
-    render(); return;
+    render();
+    pageNotice('ok', 'تم إرسال طلب الاستلام — سيصلك مندوب.');
+    return;
   }
 });
 
@@ -5139,6 +5151,43 @@ async function signOutNow() {
   render();
 }
 $('#outBtn').addEventListener('click', () => { signOutNow(); });
+
+// ===== زر الإنشاء يُقفل حتى ينتهي إرساله =====
+// نقرة ثانية قبل أن يُجاب الإرسال لا تُنشئ سجلًا ثانيًا: النموذج يُعلَّم مشغولًا ويُفرَج عنه بعد لحظة
+// قصيرة (الإرسال الذي ينتظر الخادم يُقفل زرّه بنفسه داخل معالجه)
+const BUSY_CLICK = '[data-closecustody],[data-receivecustody],[data-pay],[data-batchpay],[data-paycomm]';
+function busyOn(el) {
+  if (!el || el.__busy) return false;
+  el.__busy = 1;
+  el.disabled = true;
+  return true;
+}
+function busyOff(el, txt) {
+  if (!el) return;
+  el.__busy = 0;
+  if (document.body.contains(el)) { el.disabled = false; if (txt != null) el.textContent = txt; }
+}
+document.addEventListener('submit', function (e) {
+  const f = e.target;
+  if (!f || !f.id) return;
+  // نموذج الدخول ليس إنشاء سجل: رسائله وحده تتولاه، ولا يُقفل هنا
+  if (f.id === 'fbLogin') return;
+  const btn = f.querySelector('button[type="submit"]');
+  if (!btn) return;
+  if (f.__busy) { e.preventDefault(); e.stopPropagation(); return; }
+  const prev = btn.textContent;
+  if (!busyOn(f)) { e.preventDefault(); e.stopPropagation(); return; }
+  btn.textContent = 'جارٍ الحفظ…';
+  loadStart('جارٍ الحفظ…');
+  setTimeout(function () { busyOff(f); busyOff(btn, prev); loadEnd(); }, 600);
+}, true);
+document.addEventListener('click', function (e) {
+  const t = e.target && e.target.closest ? e.target.closest(BUSY_CLICK) : null;
+  if (!t) return;
+  if (!busyOn(t)) { e.preventDefault(); e.stopPropagation(); return; }
+  loadStart('جارٍ التنفيذ…');
+  setTimeout(function () { busyOff(t); loadEnd(); }, 600);
+}, true);
 
 $('#loginUserBtn').addEventListener('click', () => {
   const id = Number($('#loginUser').value);
@@ -5832,6 +5881,7 @@ async function fbFlush() {
   if (FBX.busy) { FBX.again = true; return; }
   FBX.busy = true;
   clearTimeout(FBX.t);
+  loadStart('جارٍ الحفظ…', { watch: 45, retry: function () { if (FB_ONLINE) fbFlush(); } });
   try {
     const ops = fbDiff();
     if (!ops.length) { FBX.unsaved = outboxCount() > 0; fbSyncChip(); return; }
@@ -5895,6 +5945,7 @@ async function fbFlush() {
     }
   } finally {
     FBX.busy = false;
+    loadEnd();
     // «لم يُؤكَّد بعد» تُحسب من الطابور في كل خروج، فلا تبقى عالقة بعد رفض
     try { FBX.unsaved = outboxCount() > 0; } catch (e) { }
     fbSyncChip();
@@ -6233,6 +6284,132 @@ function uiToast(text, kind) {
   requestAnimationFrame(() => { t.style.opacity = '1'; });
   setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 250); }, 5000);
 }
+// مؤشر العمل: شريط أعلى الصفحة يظهر فور بدء أي قراءة أو كتابة، وشاشة كاملة
+// عندما لا تكون هناك بيانات معروضة بعد. البيانات القديمة تبقى أثناء التحديث الهادئ
+const LOAD = { n: 0, txt: '', tok: 0, slow: null, first: true };
+function loadCss() {
+  if (document.getElementById('loadCss')) return;
+  const st = document.createElement('style');
+  st.id = 'loadCss';
+  st.textContent = '@keyframes loadSlide{0%{background-position:0 0}100%{background-position:-200% 0}}' +
+    '@keyframes loadSpin{0%{transform:rotate(0)}100%{transform:rotate(360deg)}}';
+  (document.head || document.documentElement).appendChild(st);
+}
+function loadPaint() {
+  const on = LOAD.n > 0;
+  const bar = document.getElementById('loadBar');
+  const pill = document.getElementById('loadPill');
+  const scr = document.getElementById('loadScreen');
+  if (!on) {
+    [bar, pill, scr].forEach(function (e) { if (e) e.remove(); });
+    if (document.body) document.body.removeAttribute('aria-busy');
+    return;
+  }
+  loadCss();
+  if (!bar) {
+    const b = document.createElement('div');
+    b.id = 'loadBar';
+    b.style.cssText = 'position:fixed;top:0;left:0;right:0;height:4px;z-index:130;' +
+      'background:linear-gradient(90deg,#1c5c3a,#8fd0a8,#1c5c3a);background-size:200% 100%;animation:loadSlide 1.1s linear infinite';
+    document.body.appendChild(b);
+  }
+  if (!pill) {
+    const c = document.createElement('div');
+    c.id = 'loadPill';
+    c.style.cssText = 'position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:129;pointer-events:none;' +
+      'background:#111c;color:#fff;border-radius:999px;padding:7px 16px;font-size:14px;display:flex;gap:8px;align-items:center';
+    const sp = document.createElement('span');
+    sp.style.cssText = 'width:13px;height:13px;border-radius:50%;border:2px solid #fff6;border-top-color:#fff;animation:loadSpin .8s linear infinite';
+    const tx = document.createElement('span');
+    tx.id = 'loadPillText';
+    c.appendChild(sp); c.appendChild(tx);
+    document.body.appendChild(c);
+  }
+  const tx = document.getElementById('loadPillText');
+  if (tx) tx.textContent = LOAD.txt || 'جارٍ التحميل…';
+  const app = document.getElementById('app');
+  const shell = !!(app && !app.hidden && me);
+  if (!scr && LOAD.first && shell && !(FBX && FBX.cached)) {
+    const o = document.createElement('div');
+    o.id = 'loadScreen';
+    o.style.cssText = 'position:fixed;inset:0;z-index:128;background:#fffffff2;display:flex;flex-direction:column;' +
+      'gap:14px;align-items:center;justify-content:center;color:#1c3a2a;font-size:17px';
+    const sp = document.createElement('span');
+    sp.style.cssText = 'width:38px;height:38px;border-radius:50%;border:4px solid #1c5c3a33;border-top-color:#1c5c3a;animation:loadSpin .9s linear infinite';
+    const tx2 = document.createElement('span');
+    tx2.id = 'loadScreenText';
+    tx2.textContent = LOAD.txt || 'جارٍ تحميل البيانات…';
+    o.appendChild(sp); o.appendChild(tx2);
+    document.body.appendChild(o);
+  }
+  const st2 = document.getElementById('loadScreenText');
+  if (st2) st2.textContent = LOAD.txt || 'جارٍ تحميل البيانات…';
+  if (document.body) document.body.setAttribute('aria-busy', 'true');
+}
+// كل بداية تزيد العدّاد ونهايتها تُنقصه، فلا يبقى المؤشر عالقًا إذا تداخلت عمليتان
+function loadStart(txt, opts) {
+  const o = opts || {};
+  LOAD.n++;
+  LOAD.txt = txt || LOAD.txt || 'جارٍ التحميل…';
+  const tok = ++LOAD.tok;
+  loadPaint();
+  if (o.watch) {
+    clearTimeout(LOAD.slow);
+    LOAD.slow = setTimeout(function () {
+      if (LOAD.tok !== tok || !LOAD.n) return;
+      LOAD.n = 0; LOAD.txt = '';
+      loadPaint();
+      pageNotice('bad', o.fail || 'لم تنتهِ العملية خلال ' + Math.round(o.watch) + ' ثانية — تحقق من الاتصال وأعد المحاولة.', { retry: o.retry });
+    }, Math.round(o.watch * 1000));
+  }
+}
+function loadEnd() {
+  LOAD.n = Math.max(0, LOAD.n - 1);
+  if (!LOAD.n) { clearTimeout(LOAD.slow); LOAD.slow = null; LOAD.txt = ''; }
+  loadPaint();
+}
+// قراءة بيانات الشركة كاملة: المؤشر يعمل معها، ويُغلق في كل الحالات
+async function fbLoadAllW() {
+  loadStart('جارٍ تحميل البيانات…', { watch: 40, retry: function () { softRefresh(); } });
+  try { const r = await fbLoadAll(); LOAD.first = false; return r; }
+  finally { loadEnd(); }
+}
+// إشعار الصفحة: يُقرأ على الهاتف بلا تدقيق — نجاح بلون النجاح يختفي بعد قراءته،
+// ورفض يبقى حتى يُغلق ومعه زر إعادة المحاولة. لا يظهر شيء منهما إلا عند حدوث فعل
+function pageNotice(kind, text, opts) {
+  const o = opts || {};
+  let el = document.getElementById('pageNotice');
+  if (el) el.remove();
+  el = document.createElement('div');
+  el.id = 'pageNotice';
+  el.setAttribute('data-kind', kind);
+  const bad = kind === 'bad';
+  el.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:120;display:flex;gap:10px;align-items:center;justify-content:space-between;' +
+    'background:' + (bad ? '#7a1d1d' : '#1c5c3a') + ';color:#fff;padding:14px 16px;font-size:16px;line-height:1.7;' +
+    'box-shadow:0 8px 24px #0007;direction:rtl;text-align:right';
+  const t = document.createElement('span');
+  t.id = 'pageNoticeText';
+  t.style.cssText = 'flex:1;font-weight:600';
+  t.textContent = String(text || '');
+  const box = document.createElement('span');
+  box.style.cssText = 'display:flex;gap:8px;flex:none';
+  if (o.retry) {
+    const rb = document.createElement('button');
+    rb.id = 'pageNoticeRetry'; rb.type = 'button'; rb.textContent = 'حاول مرة أخرى';
+    rb.style.cssText = 'background:#fff;color:' + (bad ? '#7a1d1d' : '#1c5c3a') + ';border:0;border-radius:8px;padding:9px 14px;font:inherit;font-weight:700;cursor:pointer';
+    rb.onclick = function () { el.remove(); try { o.retry(); } catch (e) { } };
+    box.appendChild(rb);
+  }
+  const cb = document.createElement('button');
+  cb.id = 'pageNoticeClose'; cb.type = 'button'; cb.textContent = 'إخفاء';
+  cb.style.cssText = 'background:transparent;color:#fff;border:1px solid #fff7;border-radius:8px;padding:9px 14px;font:inherit;cursor:pointer';
+  cb.onclick = function () { el.remove(); };
+  box.appendChild(cb);
+  el.appendChild(t); el.appendChild(box);
+  document.body.appendChild(el);
+  if (!bad) setTimeout(function () { if (document.body.contains(el)) el.remove(); }, 9000);
+  return el;
+}
 // تأكيد داخل الشاشة: يرجع وعدًا، ولا يفتح نافذة المتصفح
 function uiConfirm(text, danger) {
   if (window.__test_mode && window.__nativeConfirm) return Promise.resolve(window.__nativeConfirm(String(text || '')));
@@ -6369,6 +6546,7 @@ async function fbLoadRest() {
   if (!FB_ONLINE || !FBX || FBX.loading) return;
   FBX.loading = true;
   FBX.moreErr = false;
+  loadStart('جارٍ قراءة الطلبات…', { watch: 60, retry: function () { if (FBX && FBX.more) fbLoadRest(); } });
   let guard = 0;
   try {
     while (FBX.more && FB_ONLINE && guard++ < 400) {
@@ -6389,6 +6567,7 @@ async function fbLoadRest() {
     }
   } finally {
     FBX.loading = false;
+    loadEnd();
     loadChip();
   }
 }
@@ -6589,7 +6768,7 @@ const DB_DATA_KEYS = ['users', 'dir', 'orders', 'pickups', 'edits', 'notifs', 'a
 function softRefresh() {
   const old = db;
   const oldSearch = searchQ;
-  return fbLoadAll().then(function () {
+  return fbLoadAllW().then(function () {
     Object.keys(old).forEach(function (k) {
       if (DB_DATA_KEYS.indexOf(k) < 0) db[k] = old[k];
     });
@@ -6671,7 +6850,7 @@ async function fbSession(u) {
   // تحميل بقية البيانات: نُعيد المحاولة عند انقطاع مؤقت بدل الرجوع لشاشة الدخول
   let loadErr = null;
   for (let i = 0; i < 3; i++) {
-    try { await fbLoadAll(); loadErr = null; break; }
+    try { await fbLoadAllW(); loadErr = null; break; }
     catch (e) { loadErr = e; await new Promise(r => setTimeout(r, 900 * (i + 1))); }
   }
   if (loadErr) {

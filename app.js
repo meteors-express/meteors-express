@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-15.72';
+const BUILD = '2026-12-15.73';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -232,7 +232,9 @@ function myOrders() {
 // الشاشات العامة تظهر برؤية الشركة لمن مُنح صلاحيتها صراحة
 const COMPANY_VIEWS = ['money', 'audit', 'brs', 'settings', 'notifs', 'prices', 'maccounts', 'caccounts'];
 function viewOrders(view) {
-  const scoped = ['acc', 'money', 'reports', 'report'].indexOf(view) >= 0;
+  // نطاق الفرع يُطبَّق على كل شاشات المدير/الموظف المقيّد بفرع، ومنها الرئيسية،
+  // وإلا عدّت الرئيسية شحنات فروع أخرى بينما المطابقة تعدّ فرعه وحده
+  const scoped = ['acc', 'money', 'reports', 'report', 'dash', 'sdash', 'cdash', 'csdash'].indexOf(view) >= 0;
   if (me && (me.role === 'manager' || me.role === 'staff')) {
     return (scoped && branchScoped()) ? db.orders.filter(inBranch) : db.orders;
   }
@@ -644,6 +646,9 @@ function dayCloseRec(date) {
   return (db.custodies || []).find(c => c.type === 'dayclose' && c.date === date && !c.reversed) || null;
 }
 function closedDay(date) { return !!dayCloseRec(date); }
+// سجل الإقفال المتراجع يبقى مالكًا ليومه: القواعد لا تسمح بإعادته إلى «غير مقفول»،
+// فإقفال اليوم مرة ثانية لا يمكن أن ينجح، ومن حق المكتب أن يرى ذلك قبل أن يضغط
+function dayCloseAny(date) { return (db.custodies || []).find(c => c.type === 'dayclose' && c.date === date) || null; }
 function noEditClosedDay() {
   const d = now().slice(0, 10);
   if (!closedDay(d)) return false;
@@ -3026,11 +3031,13 @@ function page() {
           ? '<div class="alert info">اليوم مقفول في ' + rec.ts + ' بواسطة ' + rec.by + ' · المعدود ' + money(rec.cash) +
             ' · الفرق ' + money(Number(rec.diff) || 0) + (rec.note ? ' · ' + esc(rec.note) : '') + '</div>' +
             '<div class="filters"><button class="mini" data-revday="' + rec.id + '">تراجع عن الإقفال</button></div>'
-          : '<div class="head" style="margin-top:16px"><h2>إقفال اليوم</h2><p>اكتب النقدية المعدودة في الدرج؛ الفرق يُسجَّل كما هو ولا يُعدّل</p></div>' +
+          : (dayCloseAny(dp)
+            ? '<div class="alert info">هذا اليوم أُقفل ثم تُرجع عن إقفاله' + ((dayCloseAny(dp) || {}).revTs ? ' في ' + dayCloseAny(dp).revTs : '') + '. سجل الإقفال باقٍ في السجل، ولا يُقفل اليوم مرة أخرى — سجّل الفرق في ملاحظة على الحركة، أو يطلب من المالك حذف سجل الإقفال المتراجع من السجل المالي.</div>'
+            : '<div class="head" style="margin-top:16px"><h2>إقفال اليوم</h2><p>اكتب النقدية المعدودة في الدرج؛ الفرق يُسجَّل كما هو ولا يُعدّل</p></div>' +
             '<form class="form" id="dcf"><input type="hidden" name="ddate" value="' + dp + '">' +
             '<label>النقدية المعدودة<input name="dcount" type="number" min="0" step="1" value="' + Math.max(0, d.expected) + '" required></label>' +
             '<label class="wide">ملاحظة<input name="dnote" placeholder="مثال: فرق 20 ج.م مع مندوب"></label>' +
-            '<button class="main-btn" type="submit">إقفال اليوم</button></form>');
+            '<button class="main-btn" type="submit">إقفال اليوم</button></form>'));
       break;
     }
     case 'ledger': {
@@ -4329,9 +4336,13 @@ document.addEventListener('click', async e => {
     if (!rec || rec.reversed) return;
     if (!(await uiConfirm('تراجع عن إقفال يوم ' + rec.date + '؟\n\nالإقفال يبقى في السجل، ويُسجَّل التراجع كحركة منفصلة، ثم تصبح حركات اليوم ممكنة مرة أخرى.'))) return;
     rec.reversed = 1; rec.revTs = now();
-    db.custodies.unshift({ id: uidDoc(), ts: now(), type: 'dayclose-rev', date: rec.date, cash: rec.cash, of: rec.id, by: me.name });
-    logAct('تراجع عن إقفال يوم ' + rec.date);
-    notify(['manager'], 'تراجع عن إقفال يوم ' + rec.date);
+    const revId = uidDoc();
+    db.custodies.unshift({ id: revId, ts: now(), type: 'dayclose-rev', date: rec.date, cash: rec.cash, of: rec.id, by: me.name });
+    fbAfter('custodies/' + revId, function () {
+      logAct('تراجع عن إقفال يوم ' + rec.date);
+      notify(['manager'], 'تراجع عن إقفال يوم ' + rec.date);
+      render();
+    });
     render(); return;
   }
   if (t = e.target.closest('[data-printpay]')) {
@@ -4719,6 +4730,11 @@ document.addEventListener('submit', async e => {
     const f = new FormData(e.target);
     const date = String(f.get('ddate') || '').slice(0, 10) || now().slice(0, 10);
     if (closedDay(date)) { alert('اليوم ' + date + ' مقفول بالفعل.'); return; }
+    const was = dayCloseAny(date);
+    if (was) {
+      alert('اليوم ' + date + ' أُقفل ثم تُرجع عن إقفاله' + (was.revTs ? ' في ' + was.revTs : '') + '.\n\nسجل الإقفال باقٍ في السجل، فإقفال اليوم مرة أخرى لا يصل إلى الخادم. سجّل الفرق في ملاحظة، أو يطلب من المالك حذف سجل الإقفال المتراجع ثم يُقفل اليوم.');
+      return;
+    }
     const counted = Number(f.get('dcount'));
     if (isNaN(counted) || counted < 0) { alert('اكتب النقدية المعدودة بالأرقام.'); return; }
     const d = dayStats(date);
@@ -4731,8 +4747,11 @@ document.addEventListener('submit', async e => {
     db.custodies.unshift({ id: 'dc-' + date, ts: now(), type: 'dayclose', date: date, cash: counted, expected: d.expected,
       diff: diff, received: d.received, paid: d.paidM, paidCash: d.paidCash, commission: d.comm, orders: d.delivered, methodTotals: d.bm,
       note: note, by: me.name });
-    logAct('أقفل يوم ' + date + ' — معدود ' + money(counted) + '، متوقع ' + money(d.expected) + '، فرق ' + money(diff));
-    notify(['manager'], 'إقفال يوم ' + date + ' — فرق ' + money(diff));
+    fbAfter('custodies/dc-' + date, function () {
+      logAct('أقفل يوم ' + date + ' — معدود ' + money(counted) + '، متوقع ' + money(d.expected) + '، فرق ' + money(diff));
+      notify(['manager'], 'إقفال يوم ' + date + ' — فرق ' + money(diff));
+      render();
+    });
     render(); return;
   }
   if (/^dlv[0-9]+$/.test(e.target.id)) {
@@ -5572,6 +5591,11 @@ function outboxDrop(keys) {
   outboxWrite(outboxRead().filter(x => !set[x.c + '/' + x.id]));
 }
 function outboxCount() { return outboxRead().length; }
+// ما يُقال للمكتب (سطر السجل والإشعار) لا يُكتب إلا بعد أن يصل المستند فعلًا.
+// الرفض يُسقطه، فلا يُبلَّغ أحد بإقفال لم يحدث
+function fbAfter(key, fn) { FBX.after = FBX.after || {}; FBX.after[key] = fn; }
+function fbAfterDrop(key) { if (FBX.after) delete FBX.after[key]; }
+function fbAfterRun(key) { const fn = FBX.after && FBX.after[key]; if (!fn) return; delete FBX.after[key]; try { fn(); } catch (e) { } }
 // الفروق بين ما في الشاشة وما أُرسل آخر مرة
 function fbDiff() {
   if (!FBX || !FBX.snap) return [];
@@ -5810,6 +5834,7 @@ async function fbFlush() {
         if (r && r.conflict) failed.push(op);
         else if (op.del) { afterDelete(op); delete FBX.snap[op.c][op.id]; }
         if (FBX.hold) delete FBX.hold[op.c + '/' + op.id];
+        fbAfterRun(op.c + '/' + op.id);
         if (FBX.newIds && FBX.newIds[String(op.id)]) delete FBX.newIds[String(op.id)];
         else if (op.c === 'settings') FBX.snap.settings = JSON.stringify(op.data);
         else FBX.snap[op.c][op.id] = JSON.stringify(op.data);
@@ -6017,7 +6042,10 @@ function refusedWrite(op, err, force) {
   return ref.get().then(sn => {
     const server = sn && sn.exists ? (sn.data() || {}) : null;
     // إنشاء رفضه الخادم: الصف يبقى على الشاشة كما كتبه المستخدم، ولا يُعاد إرساله إلا بضغطه
-    if (!op.base && !op.del && denied && !server) {
+    if (denied || !server) fbAfterDrop(op.c + '/' + op.id);
+    // إقفال اليوم لا يبقى كمسودة: بقاؤه يجعل الشاشة تقول «مقفول» واليوم غير مقفول على الخادم
+    const isDayClose = op.c === 'custodies' && op.data && op.data.type === 'dayclose';
+    if (!op.base && !op.del && denied && !server && !isDayClose) {
       FBX.hold = FBX.hold || {};
       const keepRows = db[op.c] || [];
       const keepI = keepRows.findIndex(x => String(fbKey(op.c, x)) === String(op.id));

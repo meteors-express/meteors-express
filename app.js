@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-20.5';
+const BUILD = '2026-12-20.6';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -5212,6 +5212,8 @@ onSubmit(async e => {
           db.users = db.users.filter(x => x.id !== newId);
           db.users.push(u);
           FBX.uids = (FBX.uids || []).concat([String(u.id)]);
+          // المستند كُتب فعلًا في الإنشاء: لا يُعاد إرساله كتعديل فيُرفض ويقلق المدير
+          try { fbMarkSent('users', [u]); fbMarkSent('directory', [Object.assign({ id: u.id, name: u.name, role: u.fbRole, uid: u.uid }, u.fbRole === 'merchant' ? { phone: u.phone || '', gov: u.gov || '', addr: u.addr || '' } : {})]); } catch (e3) { }
           logAct('أضاف مستخدم ' + name + ' (' + FB_ROLE_LABEL[role] + ')' + (perms.length ? ' بصلاحيات: ' + perms.length : ''));
           notify(['manager'], 'مستخدم جديد: ' + name + ' — ' + FB_ROLE_LABEL[role]);
           pageNotice('ok', 'تم حفظ المستخدم ' + name + '.');

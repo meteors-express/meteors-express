@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-20.4';
+const BUILD = '2026-12-20.5';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -2545,8 +2545,12 @@ function page() {
             im.items.map(x => '<tr' + (x.errs.length ? ' class="badrow"' : '') + '><td class="mono">' + x.line + '</td><td>' + x.merchant + '</td><td>' + x.name + '</td><td class="mono">' + x.phone + '</td><td>' + x.gov + '</td><td>' + money(x.cod) + '</td>' + (canFee() ? '<td>' + money(x.fee) + '</td>' : '') + '<td>' + (x.desc || '—') + '</td><td>' +
               (x.errs.length ? '<span class="chip s-2">' + x.errs.join(' · ') + '</span>' : '<span class="chip s-3">جاهز</span>') + '</td></tr>').join('') + '</table></div>' +
             '<div class="filters" style="margin-top:12px">' +
-            (bad ? '<span class="chip s-2">صحّح الأسطر التي بها مشاكل أولًا — لن تُنشأ أي بوليصة</span>'
-              : '<button class="main-btn" data-doimport="1">استورد ' + im.items.length + ' بوليصة</button>') + '</div>';
+            (function () {
+              const ready = im.items.length - bad;
+              if (!ready) return '<span class="chip s-2">لا سطر جاهز في الملف — صحّحه ثم ارفعه مرة أخرى</span>';
+              return '<button class="main-btn" data-doimport="1">استورد ' + ready + ' بوليصة' + (bad ? ' (يُتجاهل ' + bad + ' بها مشاكل)' : '') + '</button>' +
+                (bad ? ' <span class="chip s-2">' + bad + ' سطر به مشاكل لن يُستورد</span>' : '');
+            })() + '</div>';
         })() : '');
       break;
     }
@@ -2870,6 +2874,8 @@ function page() {
           const done = x.state === 'تم التسليم' || x.state === 'مرتجع' || x.state === 'فقدت';
           if (done) return '<tr><td class="mono">' + code(x) + '</td><td>' + brName(x.branchId) + '</td><td>' + x.state + '</td>' +
             '<td><span class="tsl">الشحنة منتهية ولا تُحوَّل</span></td></tr>';
+          if (['مرفوع', 'في المخزن'].indexOf(x.state) < 0) return '<tr><td class="mono">' + code(x) + '</td><td>' + brName(x.branchId) + '</td><td>' + x.state + '</td>' +
+            '<td><span class="tsl">لا تُحوَّل وهي مع المندوب — تُستلم في المخزن أولًا</span></td></tr>';
           return '<tr><td class="mono">' + code(x) + '</td><td>' + brName(x.branchId) + '</td><td>' + x.state + '</td><td>' +
             '<select class="sel" data-br="' + x.id + '">' + db.branches.filter(b => b.id !== x.branchId).map(b => '<option value="' + b.id + '">' + b.name + '</option>').join('') + '</select> ' +
             '<button class="mini" data-move="' + x.id + '">تحويل</button></td></tr>';
@@ -3319,7 +3325,8 @@ function page() {
         db.branches.map(b => '<tr><td>' + b.name + (b.main ? ' <span class="chip s-3">رئيسي</span>' : '') + '</td><td>' + o.filter(x => x.branchId === b.id).length + '</td><td>' +
           db.users.filter(u => u.branch === b.id).map(u => u.name).join(' · ') + '</td><td>' +
           '<button class="mini" data-renbranch="' + b.id + '">تغيير الاسم</button>' +
-          (b.main ? '' : '<button class="mini" data-mainbranch="' + b.id + '">اجعله رئيسيًا</button>') + '</td></tr>').join('') + '</table></div>' +
+          (b.main ? '' : '<button class="mini" data-mainbranch="' + b.id + '">اجعله رئيسيًا</button>' +
+            '<button class="mini" data-delbranch="' + b.id + '">حذف</button>') + '</td></tr>').join('') + '</table></div>' +
         '<form class="form" id="bf" style="margin-top:16px"><label>فرع جديد<input name="bname" required></label>' +
         '<button class="main-btn" type="submit">إضافة فرع</button></form>';
       break;
@@ -3781,7 +3788,8 @@ document.addEventListener('click', async e => {
   if (t = e.target.closest('[data-move]')) {
     if (!can('orders.state')) return;
     const x = db.orders.find(v => v.id == t.dataset.move);
-    if (!NEXT[x.state].length) { alert('الطلب مغلق، فلا يُحوَّل بين فرع وآخر.'); return; }
+    if (!NEXT[x.state].length) { alert('الشحنة مغلقة، فلا تُحوَّل بين فرع وآخر.'); return; }
+    if (['مرفوع', 'في المخزن'].indexOf(x.state) < 0) { alert('لا تُحوَّل الشحنة بين الفروع وهي «' + x.state + '». التحويل للشحنات في المخزن أو التي لم تُستلم بعد.'); return; }
     const s = document.querySelector('[data-br="' + x.id + '"]');
     x.moveTo = Number(s.value);
     x.hist.push({ ts: now(), by: me.name, text: 'تحويل من ' + brName(x.branchId) + ' لـ ' + brName(x.moveTo) });
@@ -3794,6 +3802,22 @@ document.addEventListener('click', async e => {
     x.branchId = x.moveTo; x.moveTo = 0;
     x.hist.push({ ts: now(), by: me.name, text: 'الفرع استلم الشحنة' });
     notify(['manager', 'staff'], 'فرع ' + brName(x.branchId) + ' استلم الشحنة ' + code(x));
+    render(); return;
+  }
+  if (t = e.target.closest('[data-delbranch]')) {
+    if (!can('branches.manage')) return;
+    const b = db.branches.find(v => v.id == t.dataset.delbranch);
+    if (!b) return;
+    if (b.main) { alert('الفرع الرئيسي لا يُحذف. اجعل فرعًا آخر رئيسيًا أولًا.'); return; }
+    const usedOrders = (db.orders || []).filter(x => x.branchId === b.id || x.moveTo === b.id).length;
+    const usedUsers = (db.users || []).filter(u => u.branch === b.id).length;
+    if (usedOrders || usedUsers) {
+      alert('لا يُحذف فرع عليه شحنات أو مستخدمون. انقلهم إلى فرع آخر أولًا (' + usedOrders + ' شحنة، ' + usedUsers + ' مستخدم).');
+      return;
+    }
+    if (!(await uiConfirm('حذف فرع «' + b.name + '»؟ لا يمكن الرجوع.'))) return;
+    logAct('حذف فرع ' + b.name);
+    db.branches = db.branches.filter(v => v.id != b.id);
     render(); return;
   }
   if (t = e.target.closest('[data-renbranch]')) {
@@ -4658,8 +4682,11 @@ document.addEventListener('click', async e => {
   if (t = e.target.closest('[data-doimport]')) {
     if (!can('orders.create')) return;
     const im = db.imp || {};
-    const items = (im.items || []);
-    if (!items.length || items.some(x => x.errs.length)) return;
+    const all = (im.items || []);
+    const items = all.filter(x => !x.errs.length);
+    if (!items.length) return;
+    const badN = all.length - items.length;
+    if (badN && !(await uiConfirm('استيراد ' + items.length + ' بوليصة جاهزة؟\n\nسيُتجاهل ' + badN + ' سطر به مشاكل، ويظهر في الملف فقط.'))) return;
     const drafts = items.map(x => ({
       id: uid(), merchantId: x.merchantId,
       cust: { name: x.name, phone: x.phone, phone2: x.phone2 || '', gov: x.gov, area: x.area || '', addr: x.addr },
@@ -6694,8 +6721,12 @@ function uiToast(text, kind) {
     box.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:80;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;max-width:min(92vw,560px)';
     document.body.appendChild(box);
   }
+  const txt = String(text || '');
+  // الرسالة نفسها لا تتكرر فوق بعضها: واحدة تكفي
+  const same = Array.prototype.filter.call(box.children, function (ch) { return ch.textContent === txt; });
+  if (same.length) { same[0].style.opacity = '1'; return; }
   const t = document.createElement('div');
-  t.textContent = String(text || '');
+  t.textContent = txt;
   t.style.cssText = 'background:' + (kind === 'bad' ? '#7a1d1d' : kind === 'ok' ? '#1c5c3a' : '#0E2233') + ';color:#fff;padding:11px 16px;border-radius:10px;' +
     'font-size:14px;line-height:1.6;box-shadow:0 6px 20px #0006;white-space:pre-line;text-align:right;direction:rtl;pointer-events:auto;' +
     'max-width:100%;opacity:0;transition:opacity .18s';
@@ -7211,6 +7242,9 @@ function softRefresh() {
 async function fbSession(u) {
   // حالة الدخول قد تُبلَّغ مرتين لنفس المستخدم: نحمّل مرة واحدة
   if (FBX.sessionUid === u.uid && FBX.sessionDone) return;
+  // جهاز يتبدّل عليه الحساب: بصمة الحساب السابق لا تُقارَن بحساب آخر،
+  // وإلا ظنّ السيستم أن صفوفًا اختفت فحاول حذفها من الخادم
+  if (FBX.sessionUid && FBX.sessionUid !== u.uid) { FBX.snap = {}; FBX.ver = {}; FBX.hold = {}; FBX.after = {}; }
   FBX.sessionUid = u.uid; FBX.sessionDone = false;
   FBX.user = u;
   fbBusy = true;

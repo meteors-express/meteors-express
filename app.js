@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-20.1';
+const BUILD = '2026-12-20.2';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -687,16 +687,16 @@ function dayCloseRec(date) {
   return (db.custodies || []).find(c => c.type === 'dayclose' && c.date === date && !c.reversed) || null;
 }
 function closedDay(date) { return !!dayCloseRec(date); }
-// سجل الإقفال المتراجع يبقى مالكًا ليومه: القواعد لا تسمح بإعادته إلى «غير مقفول»،
+// سجل الإقفال المتراجع يبقى مالكًا ليومه: القواعد لا تسمح بإعادته إلى «غير مُغلق»،
 // فإقفال اليوم مرة ثانية لا يمكن أن ينجح، ومن حق المكتب أن يرى ذلك قبل أن يضغط
 function dayCloseAny(date) { return (db.custodies || []).find(c => c.type === 'dayclose' && c.date === date) || null; }
 function noEditClosedDay() {
   const d = now().slice(0, 10);
   if (!closedDay(d)) return false;
   const canOpen = can('money.recon') || can('payout.batch');
-  alert('اليوم ' + d + ' مقفول، فلا يمكن تغيير مبالغه بعد الإقفال.\n\n' + (canOpen
+  alert('اليوم ' + d + ' مُغلق، فلا يمكن تغيير مبالغه بعد الإقفال.\n\n' + (canOpen
     ? 'لو الإقفال خطأ، افتح «إقفال اليوم» واضغط «تراجع عن الإقفال» ثم نفّذ الحركة.'
-    : 'لا تملك فتح يوم مقفول. تواصل مع المحاسب ليفتحه، ثم أعد المحاولة.'));
+    : 'لا تملك فتح يوم مُغلق. تواصل مع المحاسب ليفتحه، ثم أعد المحاولة.'));
   return true;
 }
 // أرقام اليوم: ما سُلّم، وما استُلم من المندوبين بكل طريقة، وما دُفع للتجار والعمولات
@@ -828,15 +828,18 @@ function claimOrdersRaw(ids, guard, patch, mint, floor, payMake, custMake) {
     const custRow = (custMake && no) ? Object.assign({}, custMake(no), { v: 1 }) : null;
     const pref = payRow ? FBX.db.collection('pays').doc(String(payRow.id)) : null;
     const cref2 = custRow ? FBX.db.collection('custodies').doc(String(custRow.id)) : null;
+    // من لا يقرأ المال لا يستطيع قراءة مستند الإيصال أو العهدة قبل إنشائه (قواعد Firestore ترفض قراءة مستند غير موجود له)،
+    // والرقم يصرفه العدّاد داخل هذه المعاملة وحدها، فلا حاجة إلى قراءة استباقية هنا
+    const canPeek = !!(me && ['owner', 'manager', 'accountant'].indexOf(me.fbRole) >= 0);
     const extraReads = [];
-    if (pref) extraReads.push(tx.get(pref));
-    if (cref2) extraReads.push(tx.get(cref2));
+    if (pref && canPeek) extraReads.push(tx.get(pref));
+    if (cref2 && canPeek) extraReads.push(tx.get(cref2));
     return Promise.all(extraReads).then(ex => {
       let at = 0;
       // الإيصال معرّفه رقمه، فوجوده مسبقًا يعني أن الرقم مستخدم.
       // العهدة معرّفها مستقل عن رقمها، فالرقم يصرفه العدّاد داخل هذه المعاملة وحدها
-      if (pref) { const sp = ex[at++]; if (sp && sp.exists) return { ok: false, why: 'paid' }; }
-      if (cref2) { const sc = ex[at++]; if (sc && sc.exists) return { ok: false, why: 'custody' }; }
+      if (pref && canPeek) { const sp = ex[at++]; if (sp && sp.exists) return { ok: false, why: 'paid' }; }
+      if (cref2 && canPeek) { const sc = ex[at++]; if (sc && sc.exists) return { ok: false, why: 'custody' }; }
       if (mint) {
         const cd = csnap.exists ? (csnap.data() || {}) : {};
         const bump = {}; bump[mint] = no;
@@ -932,7 +935,7 @@ function lockNow() {
     box.id = 'lockBox';
     box.style.cssText = 'position:fixed;inset:0;background:#0f1b2d;z-index:99999;display:flex;align-items:center;justify-content:center;padding:20px';
     box.innerHTML = '<div style="background:#16243a;color:#fff;border-radius:14px;padding:22px;max-width:360px;width:100%">' +
-      '<h2 style="margin:0 0 6px">الشاشة مقفولة</h2>' +
+      '<h2 style="margin:0 0 6px">الشاشة مقفلة</h2>' +
       '<p style="margin:0 0 14px;opacity:.8">قُفلت بعد مدة خمول. اكتب كلمة المرور لتكمل من حيث توقفت.</p>' +
       '<form id="lockForm"><input name="lpass" type="password" placeholder="كلمة المرور" required ' +
       'style="width:100%;padding:10px;border-radius:10px;border:1px solid #2b3d59;background:#0f1b2d;color:#fff;margin-bottom:10px">' +
@@ -1362,7 +1365,7 @@ function dayOf(ts) { return String(ts || '').slice(0, 10); }
 // نص الحركة الذي يُكتب عند استلام التحصيل — الشكل الحالي والشكل الأقدم
 function cashInHit(t) {
   const s = String(t || '');
-  return s.indexOf('تم استلام التحصيل') === 0 || s.indexOf('تم استلام مبلغ التحصيل') === 0;
+  return s.indexOf('تم استلام التحصيل') === 0 || s.indexOf('تم استلام مبلغ التحصيل') === 0 || s.indexOf('عهدة حُوّلت') === 0;
 }
 function lastTs(o, prefix) {
   const h = o.hist.filter(x => String(x.text || '').indexOf(prefix) === 0);
@@ -1813,7 +1816,7 @@ function printDay(date) {
   if (last) { lines.push(['المعدود', money(last.cash)]); lines.push(['الفرق', money(Number(last.diff) || 0)]); }
   const rows = Object.keys(d.bm).map(k => [k, money(d.bm[k])]);
   $('#printArea').innerHTML = wbBox('ورقة إقفال يوم', lines, rows,
-    rec ? [['حالة اليوم', 'مقفول في ' + rec.ts]] : (last ? [['حالة اليوم', 'كان مقفولًا ثم تُرجع عنه في ' + (last.revTs || '')]] : [['حالة اليوم', 'غير مقفول']]),
+    rec ? [['حالة اليوم', 'مُغلق في ' + rec.ts]] : (last ? [['حالة اليوم', 'كان مُغلقًا ثم تُرجع عنه في ' + (last.revTs || '')]] : [['حالة اليوم', 'غير مُغلق']]),
     ['طريقة الاستلام', 'المبلغ']);
   window.print();
 }
@@ -3187,7 +3190,7 @@ function page() {
     }
     case 'dayclose': {
       const dp = db.dayPick || now().slice(0, 10);
-      // بعد الإقفال: الشاشة تعرض أرقام السجل المقفول نفسه، مثل الورقة المطبوعة تمامًا
+      // بعد الإقفال: الشاشة تعرض أرقام السجل المُغلق نفسه، مثل الورقة المطبوعة تمامًا
       const recPre = dayCloseRec(dp);
       const d = dayStats(recPre ? recPre.date : dp);
       const rec = d.rec;
@@ -3208,7 +3211,7 @@ function page() {
           bm.map(k => '<tr><td>' + k + '</td><td>' + money(d.bm[k]) + '</td></tr>').join('') + '</table></div>'
           : '<p class="empty">لم يُستلم تحصيل من مندوب في هذا اليوم.</p>') +
         (rec
-          ? '<div class="alert info">اليوم مقفول في ' + rec.ts + ' بواسطة ' + rec.by + ' · المعدود ' + money(rec.cash) +
+          ? '<div class="alert info">اليوم مُغلق في ' + rec.ts + ' بواسطة ' + rec.by + ' · المعدود ' + money(rec.cash) +
             ' · الفرق ' + money(Number(rec.diff) || 0) + (rec.note ? ' · ' + esc(rec.note) : '') + '</div>' +
             '<div class="filters"><button class="mini" data-revday="' + rec.id + '">تراجع عن الإقفال</button></div>'
           : (dayCloseAny(dp)
@@ -3382,6 +3385,16 @@ function page() {
             '<button class="main-btn" type="submit">أرسل رابط إعادة التعيين</button>' +
             '<button class="mini" type="button" data-resetcancel="1" style="width:auto;justify-self:start">إلغاء</button></form>';
         })() : '') +
+        (db.myEmailFor && FB_ONLINE && iAmOwner() ? (function () {
+          const mu = db.users.find(v => v.id === Number(db.myEmailFor));
+          if (!mu) return '';
+          const cur = (mu.email && String(mu.email).indexOf('@') >= 0) ? String(mu.email) : '';
+          return '<form class="form" id="emf" style="margin-top:10px">' +
+            '<label class="wide">بريد الدخول لحسابك: ' + mu.name + '<input name="newemail" type="email" dir="ltr" value="' + cur + '" required></label>' +
+            '<p class="hint wide">بهذا البريد تدخل إلى السيستم، وبه تُفتح الشاشة بعد قفل الخمول. تغييره يحتاج كلمة مرورك الحالية: إن رُفض التغيير، اخرج ثم ادخل مرة أخرى وأعد المحاولة.</p>' +
+            '<button class="main-btn" type="submit">حفظ بريد الدخول</button>' +
+            '<button class="mini" type="button" data-myemailcancel="1" style="width:auto;justify-self:start">إلغاء</button></form>';
+        })() : '') +
         '<div class="head" style="margin-top:26px"><h2>المستخدمين الموجودين</h2><p>كل حساب في الشركة: دوره وفرعه وحالته وصلاحياته</p></div>' +
         (vusers.length ? '<div class="tablewrap"><table class="tb"><tr><th>' + (FB_ONLINE ? 'الاسم التجاري / الاسم' : 'الاسم') + '</th>' + (FB_ONLINE ? '<th>بريد الدخول</th>' : '') + '<th>الدور</th><th>الفرع</th><th>الحالة</th><th>الصلاحيات</th><th></th></tr>' +
         vusers.map(u => '<tr><td>' + (mayTouchUser(u)
@@ -3398,7 +3411,7 @@ function page() {
           '<td>' + (u.role === 'manager' ? 'كل الصلاحيات' + ((me.role === 'manager' && mayTouchUser(u) && !isOwnerUser(u)) ? ' <button class="mini" data-perms="' + u.id + '">تعديل</button>' : '')
             : permsOf(u).length + ' من ' + permsListFor(u).length + ((me.role === 'manager' && mayTouchUser(u)) ? ' <button class="mini" data-perms="' + u.id + '">تعديل</button>' : '')) +
             ((u.addRoles || []).length && can('users.add') ? ' <span class="chip s-3">ينشئ: ' + u.addRoles.map(r => ROLE[r] || r).join('، ') + '</span>' : '') + '</td>' +
-          '<td>' + (mayTouchUser(u)
+          '<td>' + (FB_ONLINE && iAmOwner() && u.id === me.id ? '<button class="mini" data-myemail="' + u.id + '">تعديل بريد الدخول</button>' : '') + (mayTouchUser(u)
             ? (canLock(u) ? '<button class="mini" data-lock="' + u.id + '">' + (u.on ? 'إيقاف' : 'تفعيل') + '</button>' : '') +
               (FB_ONLINE ? '<button class="mini" data-resetpw="' + u.id + '">إعادة تعيين كلمة المرور</button>' : '') +
               (iAmOwner() && u.id !== me.id && u.fbRole !== 'owner' ? '<button class="mini" data-deluser="' + u.id + '">حذف</button>' : '')
@@ -3909,6 +3922,11 @@ document.addEventListener('click', async e => {
     db.resetFor = ru.id; render(); return;
   }
   if (t = e.target.closest('[data-resetcancel]')) { db.resetFor = 0; render(); return; }
+  if (t = e.target.closest('[data-myemail]')) {
+    if (!iAmOwner()) return;
+    db.myEmailFor = Number(t.dataset.myemail); db.resetFor = 0; render(); return;
+  }
+  if (t = e.target.closest('[data-myemailcancel]')) { db.myEmailFor = 0; render(); return; }
   if (t = e.target.closest('[data-deluser]')) {
     if (!iAmOwner()) { alert('حذف الحساب قرار المالك وحده.'); return; }
     const u = db.users.find(v => v.id == t.dataset.deluser);
@@ -4840,7 +4858,7 @@ onSubmit(async e => {
     if (btn) { btn.disabled = true; btn.textContent = 'جارٍ الحفظ…'; }
     // تشخيص: كل إرسال يُطبع برقمه، ونتيجته، حتى يُعرف الإرسال الذي لم يُنتج طلبًا
     try { console.info('إنشاء بوليصة: بدأ ' + draft.id + ' · merchantId=' + merchantId + ' · من ' + (me && me.name)); } catch (e2) { }
-    // الوعد يُعاد إلى الحارس، فيبقى الزر مقفولًا حتى تُحسم العملية نفسها
+    // الوعد يُعاد إلى الحارس، فيبقى الزر مُغلقًا حتى تُحسم العملية نفسها
     return fbCreateOrders([draft]).then(nums => {
       try { console.info('إنشاء بوليصة: نجح ' + draft.id + ' · أرقام=' + JSON.stringify(nums)); } catch (e2) { }
       done(nums);
@@ -5001,7 +5019,7 @@ onSubmit(async e => {
     if (!can('money.recon') && !can('payout.batch')) return;
     const f = new FormData(e.target);
     const date = String(f.get('ddate') || '').slice(0, 10) || now().slice(0, 10);
-    if (closedDay(date)) { alert('اليوم ' + date + ' مقفول بالفعل.'); return; }
+    if (closedDay(date)) { alert('اليوم ' + date + ' مُغلق بالفعل.'); return; }
     const was = dayCloseAny(date);
     if (was) {
       alert('اليوم ' + date + ' أُقفل ثم تُرجع عن إقفاله' + (was.revTs ? ' في ' + was.revTs : '') + '.\n\nسجل الإقفال باقٍ في السجل، فإقفال اليوم مرة أخرى لا يصل إلى الخادم. سجّل الفرق في ملاحظة، أو يطلب من المالك حذف سجل الإقفال المتراجع ثم يُقفل اليوم.');
@@ -5211,6 +5229,42 @@ onSubmit(async e => {
         else if (c === 'auth/requires-recent-login') alert('سجّل الخروج ثم الدخول من جديد، وبعدها غيّر كلمة المرور.');
         else alert(fbErrMsg(err));
       });
+    return;
+  }
+  if (e.target.id === 'emf') {
+    e.preventDefault();
+    if (!FB_ONLINE || !FBX || !FBX.auth || !FBX.auth.currentUser) { alert('تعديل بريد الدخول متاح في النسخة المتصلة فقط.'); return; }
+    if (!iAmOwner()) { alert('تعديل بريد الدخول متاح للمالك على حسابه.'); return; }
+    const f = new FormData(e.target);
+    const v = String(f.get('newemail') || '').trim().toLowerCase();
+    if (!v || v.indexOf('@') < 1) { alert('اكتب بريدًا إلكترونيًا صحيحًا.'); return; }
+    const mu = db.users.find(x => x.id === me.id);
+    if (!mu) return;
+    const old = String(mu.email || '').toLowerCase();
+    if (v === old) { db.myEmailFor = 0; render(); return; }
+    const btn = e.target.querySelector('button[type="submit"]');
+    if (btn) { btn.disabled = true; btn.textContent = 'جارٍ الحفظ…'; }
+    FBX.auth.currentUser.updateEmail(v).then(function () {
+      mu.email = v; mu.emailInternal = false;
+      me.email = v;
+      // معرّفات الدخول (الهاتف واسم المستخدم) تُوجَّه إلى البريد الجديد، فلا يتعطّل الدخول بها
+      const keys = [];
+      if (mu.phone) keys.push(normIdent(mu.phone));
+      if (mu.username) keys.push(normIdent(mu.username));
+      return Promise.all(keys.map(function (k) {
+        return FBX.db.collection('identifiers').doc(k).set({ email: v, id: mu.id }, { merge: true }).catch(function () { });
+      }));
+    }).then(function () {
+      logAct('غيّر بريد دخوله إلى ' + v);
+      db.myEmailFor = 0; save(); render();
+      pageNotice('ok', 'تم تغيير بريد الدخول إلى ' + v + '. استخدمه في الدخول من الآن.');
+    }).catch(function (err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'حفظ بريد الدخول'; }
+      const c = (err && err.code) || '';
+      pageNotice('bad', c === 'auth/requires-recent-login'
+        ? 'لتغيير بريد الدخول يجب تأكيد هويتك أولًا: اخرج ثم ادخل بكلمة المرور، وبعدها أعد المحاولة.'
+        : (c === 'auth/email-already-in-use' ? 'هذا البريد مستخدم في حساب آخر.' : 'تعذّر تغيير بريد الدخول الآن. أعد المحاولة.'));
+    });
     return;
   }
   if (e.target.id === 'rpw') {
@@ -5454,7 +5508,7 @@ function onSubmit(fn) {
     const release = function (unknown) {
       if (settled) return;
       // المهلة لا تفتح الزر: الكتابة قد تصل، فالنقرة الثانية تصنع بوليصة مكررة.
-      // يبقى مقفولًا ومعه مخرجان صريحان، ويُفتح وحده إذا وصل الجواب بعد ذلك
+      // يبقى مُغلقًا ومعه مخرجان صريحان، ويُفتح وحده إذا وصل الجواب بعد ذلك
       if (unknown) {
         clearTimeout(tm);
         PEND[f.id] = { unknown: 1, since: Date.now() };
@@ -5479,7 +5533,7 @@ function onSubmit(fn) {
     release(false);
   });
 }
-// إلغاء أي تأكيد يُفرج عن الزر المقفول في النموذج الظاهر
+// إلغاء أي تأكيد يُفرج عن الزر المُغلق في النموذج الظاهر
 document.addEventListener('uicancel', function () {
   const f = document.querySelector('#f') || document.querySelector('form.form');
   if (f && f.__busy) {
@@ -6476,7 +6530,7 @@ function refusedWrite(op, err, force) {
     const server = sn && sn.exists ? (sn.data() || {}) : null;
     // إنشاء رفضه الخادم: الصف يبقى على الشاشة كما كتبه المستخدم، ولا يُعاد إرساله إلا بضغطه
     if (denied || !server) fbAfterDrop(op.c + '/' + op.id);
-    // إقفال اليوم لا يبقى كمسودة: بقاؤه يجعل الشاشة تقول «مقفول» واليوم غير مقفول على الخادم
+    // إقفال اليوم لا يبقى كمسودة: بقاؤه يجعل الشاشة تقول «مُغلق» واليوم غير مُغلق على الخادم
     const isDayClose = op.c === 'custodies' && op.data && op.data.type === 'dayclose';
     if (!op.base && !op.del && denied && !server && !isDayClose) {
       FBX.hold = FBX.hold || {};
@@ -6978,7 +7032,7 @@ async function fbLoadAll() {
     if (name === 'edits' && role === 'courier') return [];
     if (!moneyRole && ['audit', 'custodies', 'commLedger', 'pays'].indexOf(name) >= 0 &&
       !(name === 'pays' && role === 'merchant') && !(name === 'commLedger' && role === 'courier')) {
-      // غير المكتب المالي يقرأ إقفال اليوم فقط (المكتب والمندوب)، لأن شاشاته تمنع التعديل على يوم مقفول
+      // غير المكتب المالي يقرأ إقفال اليوم فقط (المكتب والمندوب)، لأن شاشاته تمنع التعديل على يوم مُغلق
       if (name !== 'custodies' || role === 'merchant') return [];
       try {
         const ss = await f.collection('custodies').where('type', '==', 'dayclose').get();

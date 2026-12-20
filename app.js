@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-20.3';
+const BUILD = '2026-12-20.4';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -963,6 +963,8 @@ function unlockNow() {
 }
 // بريد حساب الدخول الحقيقي: من معرّفات الدخول (رقم أو اسم مستخدم) أو البريد المسجّل
 async function authEmailOf(u) {
+  // جلسة الجهاز نفسها تعرف بريد الدخول الحقيقي، فهو الأولى بالثقة من أي حقل محفوظ
+  try { if (FBX && FBX.auth && FBX.auth.currentUser && FBX.auth.currentUser.email) return String(FBX.auth.currentUser.email); } catch (e) { }
   const keys = [];
   if (u && u.phone) keys.push(normPhone(u.phone));
   if (u && (u.username || u.user)) keys.push(String(u.username || u.user).trim().toLowerCase());
@@ -5244,7 +5246,10 @@ onSubmit(async e => {
     if (v === old) { db.myEmailFor = 0; render(); return; }
     const btn = e.target.querySelector('button[type="submit"]');
     if (btn) { btn.disabled = true; btn.textContent = 'جارٍ الحفظ…'; }
-    FBX.auth.currentUser.updateEmail(v).then(function () {
+    const curAuth = String((FBX.auth.currentUser && FBX.auth.currentUser.email) || '');
+    // بريد الدخول في Firebase يتغيّر برابط تأكيد يُرسل إلى العنوان الجديد (تغيير فوري غير مسموح في المشروع)
+    const authStep = (v === curAuth) ? Promise.resolve(false) : FBX.auth.currentUser.verifyBeforeUpdateEmail(v).then(function () { return true; });
+    authStep.then(function (sent) {
       mu.email = v; mu.emailInternal = false;
       me.email = v;
       // معرّفات الدخول (الهاتف واسم المستخدم) تُوجَّه إلى البريد الجديد، فلا يتعطّل الدخول بها
@@ -5253,11 +5258,13 @@ onSubmit(async e => {
       if (mu.username) keys.push(normIdent(mu.username));
       return Promise.all(keys.map(function (k) {
         return FBX.db.collection('identifiers').doc(k).set({ email: v, id: mu.id }, { merge: true }).catch(function () { });
-      }));
-    }).then(function () {
-      logAct('غيّر بريد دخوله إلى ' + v);
+      })).then(function () { return sent; });
+    }).then(function (sent) {
+      logAct('حفظ بريد دخوله: ' + v + (sent ? ' (بانتظار تأكيد الرابط)' : ''));
       db.myEmailFor = 0; save(); render();
-      pageNotice('ok', 'تم تغيير بريد الدخول إلى ' + v + '. استخدمه في الدخول من الآن.');
+      pageNotice('ok', sent
+        ? 'حُفظ بريد الدخول. أرسلنا رابط تأكيد إلى ' + v + ' — افتحه ليصبح بريد الدخول الفعلي، وإلى ذلك الحين ادخل ببريدك الحالي.'
+        : 'حُفظ بريد الدخول: ' + v + '.');
     }).catch(function (err) {
       if (btn) { btn.disabled = false; btn.textContent = 'حفظ بريد الدخول'; }
       const c = (err && err.code) || '';

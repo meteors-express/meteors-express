@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-20.6';
+const BUILD = '2026-12-20.7';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -3639,7 +3639,12 @@ function page() {
           '<div class="row"><span class="chip s-' + STATES.indexOf(x.state) + '">' + x.state + '</span>' +
           '<button class="mini" data-open="' + x.id + '">فتح</button></div></div>').join('') : '') +
         '<div class="head" style="margin-top:14px"><h2>لم يُقفل معك بعد</h2><p>عمل ومال ما زال في عهدتك حتى يُقفل</p></div>' +
-        (openList.length ? openList.map(card).join('') : '<p class="empty">لا توجد شحنات مفتوحة معك.</p>');
+        (function () {
+          // الشحنة التي ظهرت في «عمل اليوم» لا تُكرَّر هنا: بطاقة واحدة لكل شحنة
+          const rest = openList.filter(x => todayList.indexOf(x) < 0);
+          if (rest.length) return rest.map(card).join('');
+          return '<p class="empty">' + (openList.length ? 'كل شحناتك المفتوحة ظاهرة في «عمل اليوم» أعلاه.' : 'لا توجد شحنات مفتوحة معك.') + '</p>';
+        })();
       break;
     }
     case 'cpick': {

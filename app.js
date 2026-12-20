@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-20.2';
+const BUILD = '2026-12-20.3';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -2931,7 +2931,7 @@ function page() {
       const created = o.filter(x => inR(dayOf((x.hist[0] || {}).ts)));
       const delivered = o.filter(x => x.state === 'تم التسليم' && inR(dayOf(lastTs(x, 'تم التسليم'))));
       const paidToday = o.filter(x => x.hist.some(h => inR(dayOf(h.ts)) && String(h.text).indexOf('تم دفع مستحقات التاجر') === 0));
-      const cashToday = o.filter(x => x.hist.some(h => inR(dayOf(h.ts)) && cashInHit(h.text)));
+      const cashToday = o.filter(x => x.state === 'تم التسليم' && x.cash && x.hist.some(h => inR(dayOf(h.ts)) && cashInHit(h.text)));
       const retToday = o.filter(x => (x.state === 'مرتجع' || x.state === 'قيد المرتجع') && inR(dayOf(lastTs(x, 'مرتجع'))));
       const sum = (list, f) => list.reduce((a, x) => a + (f ? f(x) : 0), 0);
       h = '<div class="head"><h2>التقرير اليومي</h2><p>' + (single ? dmy(from) + ' — أرقام اليوم فقط' : 'من ' + dmy(from) + ' إلى ' + dmy(to)) + '</p>' +

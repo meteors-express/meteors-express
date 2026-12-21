@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.1';
+const BUILD = '2026-12-21.2';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -5214,7 +5214,7 @@ onSubmit(async e => {
             role: FB_APP_ROLE[role] || 'staff', fbRole: role, branch: Number(f.get('ubranch')) || 1,
             on: !!f.get('uon'), perms: perms, addRoles: [], createdBy: me.id
           };
-          if (role === 'merchant') { u.priceList = 0; u.terms = ''; if (!perms.length) u.perms = MPERMS_DEFAULT.slice(); }
+          if (role === 'merchant') { u.priceList = Number(priceIn) || 0; u.terms = ''; if (!perms.length) u.perms = MPERMS_DEFAULT.slice(); }
           if (role === 'sales') u.comm = { mode: 'percent', value: 0 };
           db.users = db.users.filter(x => x.id !== newId);
           db.users.push(u);

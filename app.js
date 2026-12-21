@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.16';
+const BUILD = '2026-12-21.17';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -725,19 +725,27 @@ function dayStats(date) {
   const received = closes.reduce((a, c) => a + (Number(c.cash) || 0), 0);
   const pays = (db.pays || []).filter(p => inD(p.ts));
   const isCash = p => (PAY_METHODS.indexOf(p.method) >= 0 ? p.method : PAY_METHODS[0]) === PAY_METHODS[0];
-  const paidM = pays.filter(p => p.kind !== 'rev').reduce((a, p) => a + (Number(p.total) || 0), 0) -
-    pays.filter(p => p.kind === 'rev').reduce((a, p) => a + (Number(p.total) || 0), 0);
-  const paidCash = pays.filter(p => p.kind !== 'rev' && isCash(p)).reduce((a, p) => a + (Number(p.total) || 0), 0) -
-    pays.filter(p => p.kind === 'rev' && isCash(p)).reduce((a, p) => a + (Number(p.total) || 0), 0);
+  // تحصيل الدين من التاجر دخلٌ للشركة لا دفعٌ منها: يُفصل تمامًا عن مدفوعات التجار
+  const isColl = p => p.kind === 'collect' || p.kind === 'collect-rev';
+  const outs = pays.filter(p => !isColl(p)), ins = pays.filter(isColl);
+  const paidM = outs.filter(p => p.kind !== 'rev').reduce((a, p) => a + (Number(p.total) || 0), 0) -
+    outs.filter(p => p.kind === 'rev').reduce((a, p) => a + (Number(p.total) || 0), 0);
+  const paidCash = outs.filter(p => p.kind !== 'rev' && isCash(p)).reduce((a, p) => a + (Number(p.total) || 0), 0) -
+    outs.filter(p => p.kind === 'rev' && isCash(p)).reduce((a, p) => a + (Number(p.total) || 0), 0);
+  const collectedM = ins.filter(p => p.kind === 'collect').reduce((a, p) => a + (Number(p.total) || 0), 0) -
+    ins.filter(p => p.kind === 'collect-rev').reduce((a, p) => a + (Number(p.total) || 0), 0);
+  const collectedCash = ins.filter(p => p.kind === 'collect' && isCash(p)).reduce((a, p) => a + (Number(p.total) || 0), 0) -
+    ins.filter(p => p.kind === 'collect-rev' && isCash(p)).reduce((a, p) => a + (Number(p.total) || 0), 0);
   const commAll = (db.custodies || []).filter(c => c.type === 'commission' && !c.reversed && inD(c.ts));
   // عمولة خُصمت للمندوب عند إقفال عهدة (استلمها من التحصيل) تُحسب مصروفة، وتُخصم من المتوقع في الدرج
   const commTaken = closes.filter(c => c.taken).reduce((a, c) => a + (Number(c.commission) || 0), 0);
   const commTakenCash = closes.filter(c => c.taken && (PAY_METHODS.indexOf(c.method) >= 0 ? c.method : PAY_METHODS[0]) === PAY_METHODS[0]).reduce((a, c) => a + (Number(c.commission) || 0), 0);
   const comm = commAll.reduce((a, c) => a + (Number(c.cash) || 0), 0) + commTaken;
   const commCash = commAll.filter(c => (PAY_METHODS.indexOf(c.method) >= 0 ? c.method : PAY_METHODS[0]) === PAY_METHODS[0]).reduce((a, c) => a + (Number(c.cash) || 0), 0) + commTakenCash;
-  const expected = (bm[PAY_METHODS[0]] || 0) - paidCash - commCash;
+  const expected = (bm[PAY_METHODS[0]] || 0) + collectedCash - paidCash - commCash;
   return { date: date, delivered: delivered.length, collected: collected, bm: bm, received: received,
-    paidM: paidM, paidCash: paidCash, comm: comm, commCash: commCash, expected: expected, rec: dayCloseRec(date) };
+    paidM: paidM, paidCash: paidCash, collectedM: collectedM, collectedCash: collectedCash,
+    comm: comm, commCash: commCash, expected: expected, rec: dayCloseRec(date) };
 }
 // أعمار المبالغ: كم صار عليها من يوم الاستحقاق
 const AGE_BUCKETS = [[0, 7, '0-7'], [8, 14, '8-14'], [15, 30, '15-30'], [31, 99999, '31+']];
@@ -1611,12 +1619,24 @@ function printMerchantStatement(id) {
   const gross = done.reduce((a, x) => a + collOf(x), 0);
   const fees = done.reduce((a, x) => a + (x.fee || 0), 0);
   const paysIn = (db.pays || []).filter(p => p.merchantId === id && inR(p.ts));
-  const paid = paysIn.filter(p => p.kind !== 'rev').reduce((a, p) => a + (Number(p.total) || 0), 0) -
-    paysIn.filter(p => p.kind === 'rev').reduce((a, p) => a + (Number(p.total) || 0), 0);
+  // مدفوعات الشركة للتاجر (بلا حركات التحصيل من التاجر)
+  const outRows = paysIn.filter(p => p.kind !== 'collect' && p.kind !== 'collect-rev');
+  const paid = outRows.filter(p => p.kind !== 'rev').reduce((a, p) => a + (Number(p.total) || 0), 0) -
+    outRows.filter(p => p.kind === 'rev').reduce((a, p) => a + (Number(p.total) || 0), 0);
+  // ما حصّلته الشركة من التاجر على دين الشحن
+  const collRows = paysIn.filter(p => p.kind === 'collect' || p.kind === 'collect-rev');
+  const collected = collRows.filter(p => p.kind === 'collect').reduce((a, p) => a + (Number(p.total) || 0), 0) -
+    collRows.filter(p => p.kind === 'collect-rev').reduce((a, p) => a + (Number(p.total) || 0), 0);
   const dueNow = all.filter(x => dueOrder(x) && !x.paid).reduce((a, x) => a + payNet(x), 0);
   const shortSum = done.reduce((a, x) => a + shortOf(x), 0);
-  const bal = gross - fees - retFees + lostSum - paid;
-  const balLabel = bal < 0 ? 'رصيد الفترة (دفعنا لك أكثر من مستحقاتها)' : 'رصيد الفترة';
+  // المحصَّل من التاجر يزيد الرصيد نحو الصفر لأنه يقلّل دينه
+  const bal = gross - fees - retFees + lostSum - paid + collected;
+  const owed = Math.max(0, -bal);
+  // سبب السلبية: دفعٌ زائد منّا، أم شحنٌ لم يُحصَّل من العميل
+  const overPaid = paid > gross + lostSum + collected;
+  const balLabel = bal >= 0 ? 'رصيد الفترة'
+    : overPaid ? 'رصيد الفترة (دفعنا لك أكثر من مستحقاتك — الباقي عليك ردّه)'
+      : 'رصيد الفترة (عليك للشركة مقابل شحن غير محصَّل)';
   const fv = canFee();
   const rows = done.map(x => fv ? [code(x), x.cust.name + (shortOf(x) > 0 ? ' (نقص تحصيل)' : ''), money(x.cod), money(collOf(x)), money(x.fee), money(payNet(x))]
     : [code(x), x.cust.name + (shortOf(x) > 0 ? ' (نقص تحصيل)' : ''), money(collOf(x))]);
@@ -1624,12 +1644,18 @@ function printMerchantStatement(id) {
   losts.forEach(x => rows.push(fv ? [code(x), x.cust.name + ' (مفقودة)', '—', '—', '—', money(Number(x.lost.amount))] : [code(x), x.cust.name + ' (مفقودة)', money(Number(x.lost.amount))]));
   $('#printArea').innerHTML = wbBox('كشف حساب تاجر', [['التاجر', u.name || '—'], ['الهاتف', u.phone || '—'],
     ['من', from || 'البداية'], ['لـ', to || 'اليوم'], ['الشحنات المسلمة', String(done.length)], ['المرتجعات', String(rets.length)]],
-    rows, (fv ? [['إجمالي التحصيل', money(gross)]].concat(shortSum > 0 ? [['منه نقص تحصيل لم يُحصَّل', money(shortSum)]] : [])
-      .concat([['سعر الشحن', money(fees)], ['شحن المرتجعات', money(retFees)], ['تعويض شحنات مفقودة', money(lostSum)], ['المدفوع لك في الفترة', money(paid)],
-        [balLabel, money(bal)], ['المستحق الآن (كل الفترات)', money(dueNow)]])
-      : [['إجمالي التحصيل', money(gross)]].concat(shortSum > 0 ? [['منه نقص تحصيل لم يُحصَّل', money(shortSum)]] : [])
-        .concat([['شحن المرتجعات', money(retFees)], ['تعويض شحنات مفقودة', money(lostSum)], ['المدفوع لك في الفترة', money(paid)],
-          [balLabel, money(gross - retFees + lostSum - paid)], ['المستحق الآن (كل الفترات)', money(dueNow)]])),
+    rows, (function () {
+      const sum = [['إجمالي التحصيل', money(gross)]];
+      if (shortSum > 0) sum.push(['منه نقص تحصيل لم يُحصَّل', money(shortSum)]);
+      if (fv) sum.push(['سعر الشحن', money(fees)]);
+      sum.push(['شحن المرتجعات', money(retFees)], ['تعويض شحنات مفقودة', money(lostSum)], ['المدفوع لك في الفترة', money(paid)]);
+      if (collected) sum.push(['المحصَّل منك في الفترة', money(collected)]);
+      if (fv) sum.push([balLabel, money(bal)]);
+      else if (!owed) sum.push([balLabel, money(gross - retFees + lostSum - paid + collected)]);
+      if (owed) sum.push(['المستحق عليك للشركة' + (fv ? '' : ' (شحن غير محصَّل)'), money(owed)]);
+      sum.push(['المستحق الآن (كل الفترات)', money(dueNow + collected)]);
+      return sum;
+    })(),
     fv ? ['البوليصة', 'العميل', 'المطلوب', 'المحصَّل', 'الشحن', 'الصافي'] : ['البوليصة', 'العميل', 'المحصَّل']);
   window.print();
 }
@@ -1803,15 +1829,16 @@ function printPayReceipt(pid) {
   if (!r) return;
   const u = db.users.find(x => x.id === r.merchantId) || {};
   const rows = (r.orders || []).map(id => db.orders.find(x => x.id === id)).filter(Boolean);
-  const kind = r.kind === 'batch' ? 'تسوية دفعة واحدة' : r.kind === 'rev' ? 'تراجع عن دفع' : 'دفع شحنة';
+  const isColl = r.kind === 'collect' || r.kind === 'collect-rev';
+  const kind = r.kind === 'batch' ? 'تسوية دفعة واحدة' : r.kind === 'rev' ? 'تراجع عن دفع' : r.kind === 'collect' ? 'تحصيل من التاجر' : r.kind === 'collect-rev' ? 'تراجع عن تحصيل' : 'دفع شحنة';
   const lines = [['رقم الإيصال', r.no || '—'], ['التاجر', u.name || '—'], ['الهاتف', u.phone || '—'],
     ['النوع', kind], ['الطريقة', r.method || PAY_METHODS[0]], ['التاريخ', r.ts], ['نفّذها', r.by], ['عدد الشحنات', String(r.count || 0)]];
   if (r.reversed) lines.push(['الحالة', 'تراجع عنها في ' + (r.revTs || '—')]);
   const cols = canFee() ? ['البوليصة', 'العميل', 'المحصَّل', 'الشحن', 'الصافي'] : ['البوليصة', 'العميل', 'المحصَّل'];
   const body = rows.map(x => canFee() ? [code(x), x.cust.name, money(collOf(x)), money(x.fee), money(payNet(x))]
     : [code(x), x.cust.name, money(collOf(x))]);
-  $('#printArea').innerHTML = wbBox('إيصال دفع تاجر', lines, body,
-    [['الإجمالي المدفوع', money(r.total)]], cols);
+  $('#printArea').innerHTML = wbBox(isColl ? 'إيصال تحصيل من تاجر' : 'إيصال دفع تاجر', lines, body,
+    [[isColl ? 'الإجمالي المحصَّل من التاجر' : 'الإجمالي المدفوع', money(r.total)]], cols);
   window.print();
 }
 function printSettle() {
@@ -2740,6 +2767,11 @@ function page() {
       const dueOf = mid => payableOf(mid).reduce((a, x) => a + payNet(x), 0);
       const merchants = liveUsers().filter(u => u.role === 'merchant');
       const withDue = merchants.filter(u => dueOf(u.id) > 0);
+      // ما حُصِّل من التاجر على دين الشحن يقلّل ما عليه
+      const collectedOf = mid => (db.pays || []).filter(p => p.merchantId === mid && (p.kind === 'collect' || p.kind === 'collect-rev'))
+        .reduce((a, p) => a + (p.kind === 'collect' ? (Number(p.total) || 0) : -(Number(p.total) || 0)), 0);
+      const netDueOf = mid => dueOf(mid) + collectedOf(mid);
+      const withDebt = merchants.filter(u => netDueOf(u.id) < -0.004);
       const pick = Number(db.settlePick) || (withDue[0] ? withDue[0].id : 0);
       const pickList = pick ? payableOf(pick) : [];
       const pickTotal = pick ? dueOf(pick) : 0;
@@ -2798,6 +2830,15 @@ function page() {
               pickList.map(x => '<tr><td class="mono">' + code(x) + '</td><td>' + x.cust.name + '</td><td>' + money(collOf(x)) + '</td>' + (canFee() ? '<td>' + money(x.fee) + '</td><td>' + money(payNet(x)) + '</td>' : '') + '<td>' + (x.cash ? 'نعم' : '—') + '</td></tr>').join('') +
               '</table></div>'
             : '<p class="empty">لا توجد مستحقات جاهزة للدفع لأي تاجر الآن.</p>') +
+          (withDebt.length
+            ? '<div class="head" style="margin-top:20px"><h2>تحصيل من تاجر مدين</h2><p>تاجر عليه شحن لم يُحصَّل من العميل — سجّل ما استلمته منه، ويُخصم من دينه ويظهر داخل الدرج</p></div>' +
+              '<div class="filters"><label>التاجر <select class="sel" id="collectMerchant">' +
+              withDebt.map(u => '<option value="' + u.id + '">' + u.name + ' — عليه ' + money(-netDueOf(u.id)) + '</option>').join('') +
+              '</select></label>' +
+              '<label>المبلغ المحصَّل<input id="collectAmount" type="number" min="1" step="1" value="' + Math.ceil(-netDueOf(withDebt[0].id)) + '"></label>' +
+              '<label>الطريقة <select class="sel" id="collectMethod">' + PAY_METHODS.map(m => '<option>' + m + '</option>').join('') + '</select></label>' +
+              '<button class="main-btn" style="width:auto;padding:9px 18px" data-collectdebt="1">تحصيل</button></div>'
+            : '') +
           (db.lastSettle ? '<div class="filters"><span class="chip s-3">آخر تسوية: ' + userName(db.lastSettle.merchantId) + (canFee() ? ' — ' + money(db.lastSettle.total) : '') + ' · ' + db.lastSettle.ts + '</span>' +
             '<button class="mini" data-printsettle="1">إيصال آخر تسوية</button></div>' : '');
       }
@@ -3229,6 +3270,7 @@ function page() {
         '<div class="stat"><b>' + money(d.paidM) + '</b><span>دفعنا للتجار</span></div>' +
         '<div class="stat"><b>' + money(d.paidCash) + '</b><span>منه نقدي من الدرج</span></div>' +
         '<div class="stat"><b>' + money(d.paidM - d.paidCash) + '</b><span>منه تحويل</span></div>' +
+        (d.collectedM ? '<div class="stat"><b>' + money(d.collectedM) + '</b><span>محصَّل من التجار (داخل الدرج)</span></div>' : '') +
         '<div class="stat"><b>' + money(d.comm) + '</b><span>عمولات مصروفة</span></div>' +
         '<div class="stat"><b>' + money(d.expected) + '</b><span>المتوقع في الدرج (نقدي)</span></div></div>' +
         (bm.length ? '<div class="tablewrap"><table class="tb"><tr><th>طريقة الاستلام</th><th>المبلغ</th></tr>' +
@@ -3251,7 +3293,7 @@ function page() {
     case 'ledger': {
       const pays = (db.pays || []).slice(0, 40);
       const cust = (db.custodies || []).slice(0, 40);
-      const pKind = k => k === 'batch' ? 'تسوية دفعة' : k === 'rev' ? 'تراجع عن دفع' : 'دفع شحنة';
+      const pKind = k => k === 'batch' ? 'تسوية دفعة' : k === 'rev' ? 'تراجع عن دفع' : k === 'collect' ? 'تحصيل من تاجر' : k === 'collect-rev' ? 'تراجع عن تحصيل من تاجر' : 'دفع شحنة';
       const cKind = t2 => t2 === 'close' ? 'إقفال عهدة' : t2 === 'receive' ? 'استلام عهدة' : t2 === 'commission' ? 'صرف عمولة'
         : t2 === 'dayclose' ? 'إقفال يوم' : t2 === 'dayclose-rev' ? 'تراجع عن إقفال يوم'
         : t2 === 'transfer' ? 'استلام تحويل فرع'
@@ -3564,10 +3606,11 @@ function page() {
         (canFee() ? '<div class="stat"><b>' + money(fees) + '</b><span>سعر الشحن</span></div>' : '') +
         '<div class="stat"><b>' + money(paid) + '</b><span>المدفوع لك</span></div>' +
         (canFee() ? '<div class="stat"><b>' + money(due) + '</b><span>الباقي لك</span></div>' : '') + '</div>' +
+        (due < -0.004 ? '<div class="alert warn">عليك للشركة ' + money(-due) + ' مقابل شحن لم يُحصَّل من العميل. تسدّده للشركة، ويُخصم مما يُحصَّل لك لاحقًا.</div>' : '') +
         (canFee() ? '' : '<p class="hint">سعر الشحن وصافي كل شحنة غير ظاهرين في حسابك. كشف الحساب الكامل يرسله لك المالك عند الدفع.</p>') +
         (myPays.length ? '<div class="head" style="margin-top:18px"><h2>إيصالات الدفع</h2><p>كل دفعة بإيصالها، وتقدر تطبع نسخة في أي وقت</p></div>' +
           '<div class="tablewrap"><table class="tb"><tr><th>الإيصال</th><th>التاريخ</th><th>شحنات</th><th>المبلغ</th><th></th></tr>' +
-          myPays.slice(0, 20).map(p => '<tr><td class="mono">' + (p.no || '—') + '</td><td class="mono">' + p.ts + '</td><td>' + (p.count || 0) + '</td><td>' + money(p.total) + (p.reversed ? ' <span class="chip s-2">تراجع</span>' : '') + '</td><td><button class="mini" data-printpay="' + p.id + '">إيصال</button></td></tr>').join('') + '</table></div>' : '') +
+          myPays.slice(0, 20).map(p => '<tr><td class="mono">' + (p.no || '—') + '</td><td class="mono">' + p.ts + '</td><td>' + (p.kind === 'collect' || p.kind === 'collect-rev' ? 'تحصيل منك' : 'دفعة لك') + '</td><td>' + money(p.total) + (p.reversed ? ' <span class="chip s-2">تراجع</span>' : '') + '</td><td><button class="mini" data-printpay="' + p.id + '">إيصال</button></td></tr>').join('') + '</table></div>' : '') +
         (done.length ? '<div class="tablewrap"><table class="tb"><tr><th>البوليصة</th><th>العميل</th><th>تاريخ التسليم</th><th>تحصيل</th>' + (canFee() ? '<th>شحن</th><th>صافي</th>' : '') + '<th>حالتك</th></tr>' +
           done.map(x => '<tr><td class="mono">' + code(x) + '</td><td>' + x.cust.name + '</td><td class="mono">' + dayOf(lastTs(x, 'تم التسليم')) + '</td><td>' + money(collOf(x)) + (shortOf(x) > 0 ? ' <span class="chip s-4">نقص ' + money(shortOf(x)) + '</span>' : '') + '</td>' + (canFee() ? '<td>' + money(x.fee) + '</td><td>' + money(payNet(x)) + '</td>' : '') + '<td>' + (x.paid ? 'دُفع' : 'مستحق') + '</td></tr>').join('') + '</table></div>'
           : '<p class="empty">لا توجد شحنات مسلَّمة بعد.</p>') +
@@ -4651,6 +4694,34 @@ document.addEventListener('click', async e => {
   if (t = e.target.closest('[data-printsettle]')) {
     if (!can('payout.batch')) return;
     printSettle(); return;
+  }
+  if (t = e.target.closest('[data-collectdebt]')) {
+    if (!can('payout.batch')) return;
+    if (noEditClosedDay()) return;
+    const mid = Number(document.querySelector('#collectMerchant') && document.querySelector('#collectMerchant').value);
+    const mu = db.users.find(x => x.id === mid);
+    if (!mu) return;
+    const debtOf = function (id) {
+      const due = db.orders.filter(x => x.merchantId === id && dueOrder(x) && !x.paid && (x.state !== 'تم التسليم' || !(db.settings && db.settings.requireRemit) || x.cash))
+        .reduce((a, x) => a + payNet(x), 0);
+      const got = (db.pays || []).filter(p => p.merchantId === id && (p.kind === 'collect' || p.kind === 'collect-rev'))
+        .reduce((a, p) => a + (p.kind === 'collect' ? (Number(p.total) || 0) : -(Number(p.total) || 0)), 0);
+      return -(due + got);
+    };
+    const debt = debtOf(mid);
+    const amt = Number((document.querySelector('#collectAmount') || {}).value);
+    if (!(amt > 0)) { alert('اكتب المبلغ المحصَّل بالأرقام.'); return; }
+    if (amt > debt + 0.004) { alert('المبلغ أكبر من الدين. المتبقي عليه ' + money(Math.max(0, debt)) + '.'); return; }
+    const pmC = methodOf(document.querySelector('#collectMethod'));
+    if (!(await uiConfirm('تحصيل ' + money(amt) + ' من ' + mu.name + '؟\n\nعليه الآن ' + money(debt) + ' · بعد التحصيل ' + money(debt - amt) + '\nطريقة الاستلام: ' + pmC))) return;
+    const rec = payRecord(mid, 'collect', [], amt, pmC);
+    rec.count = 0;
+    logSaved('pays/' + rec.id, 'حصّل من ' + mu.name + ' ' + money(amt) + ' من دين شحن (' + pmC + ')');
+    notify(['merchant'], 'استُلم منك ' + money(amt) + ' من مستحقات الشحن. المتبقي عليك ' + money(Math.max(0, debt - amt)) + '.', [mid]);
+    notify(['manager'], 'تحصيل من تاجر: ' + mu.name + ' — ' + money(amt));
+    render();
+    pageNotice('ok', 'تم تسجيل تحصيل ' + money(amt) + ' من ' + mu.name + '.');
+    return;
   }
   if (t = e.target.closest('[data-settlemerchant]')) {
     if (!can('payout.batch')) return;

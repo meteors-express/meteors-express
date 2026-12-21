@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.22';
+const BUILD = '2026-12-21.23';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -5438,12 +5438,32 @@ onSubmit(async e => {
     if (!nm) return;
     const mph = normPhone(f.get('mphone'));
     if (!phoneOk(mph)) { alert(PHONE_MSG); return; }
+    // الحساب يُنشأ كاملًا (دخول + دور + دليل): الإنشاء المحلي وحده كان يحفظ الدور «موظف مخزن»
+    // على الخادم، فيأخذ التاجر صلاحيات المكتب ولا يستطيع الدخول أصلًا
     const id = uid();
-    db.users.push({ id: id, name: nm, user: 'merchant' + id, pass: '1234', role: 'merchant', on: true,
-      phone: mph, gov: String(f.get('mgov') || ''), addr: String(f.get('maddr') || ''),
-      priceList: Number(f.get('mlist')) || 0, terms: '', perms: MPERMS_DEFAULT.slice() });
-    logAct('أضاف تاجر ' + nm);
-    render(); return;
+    const authEmail = 'u' + id + '@meteors-express.internal';
+    const permsM = MPERMS_DEFAULT.slice();
+    fbCreateUser({ id: id, name: nm, email: authEmail, emailInternal: true, phone: mph, username: 'merchant' + id,
+      pass: '1234', fbRole: 'merchant', on: true, branch: 1, perms: permsM, createdBy: me.id,
+      priceList: Number(f.get('mlist')) || 0, gov: String(f.get('mgov') || ''), addr: String(f.get('maddr') || '')
+    }).then(function (newUid) {
+      const u = { id: id, uid: newUid, name: nm, email: authEmail, emailInternal: true, phone: mph,
+        username: 'merchant' + id, user: 'merchant' + id, pass: '', role: 'merchant', fbRole: 'merchant',
+        branch: 1, on: true, perms: permsM, addRoles: [], createdBy: me.id,
+        priceList: Number(f.get('mlist')) || 0, terms: '', gov: String(f.get('mgov') || ''), addr: String(f.get('maddr') || '') };
+      db.users = db.users.filter(x => x.id !== id);
+      db.users.push(u);
+      FBX.uids = (FBX.uids || []).concat([String(u.id)]);
+      try {
+        fbMarkSent('users', [u]);
+        fbMarkSent('directory', [Object.assign({ id: u.id, name: u.name, role: u.fbRole, uid: u.uid },
+          { phone: u.phone || '', gov: u.gov || '', addr: u.addr || '' })]);
+      } catch (e3) { }
+      logAct('أضاف تاجر ' + nm);
+      pageNotice('ok', 'تم حفظ التاجر ' + nm + '. كلمة المرور الأولى 1234 ويغيّرها من شاشته.');
+      render();
+    }).catch(function (err) { alert(fbUserErr(err)); });
+    return;
   }
   if (e.target.id === 'cf') {
     e.preventDefault();
@@ -5454,11 +5474,24 @@ onSubmit(async e => {
     const cph = normPhone(f.get('cphone2'));
     if (!phoneOk(cph)) { alert(PHONE_MSG); return; }
     const id = uid();
-    db.users.push({ id: id, name: nm, user: 'courier' + id, pass: '1234', role: 'courier', on: true,
-      phone: cph, branch: Number(f.get('cbranch')) || 1,
-      cashMin: 0, cashMax: (db.settings && db.settings.cashLimit) || 0 });
-    logAct('أضاف مندوب ' + nm);
-    render(); return;
+    const authEmail = 'u' + id + '@meteors-express.internal';
+    const brC = Number(f.get('cbranch')) || 1;
+    fbCreateUser({ id: id, name: nm, email: authEmail, emailInternal: true, phone: cph, username: 'courier' + id,
+      pass: '1234', fbRole: 'courier', on: true, branch: brC, perms: [], createdBy: me.id
+    }).then(function (newUid) {
+      const u = { id: id, uid: newUid, name: nm, email: authEmail, emailInternal: true, phone: cph,
+        username: 'courier' + id, user: 'courier' + id, pass: '', role: 'courier', fbRole: 'courier',
+        branch: brC, on: true, perms: [], addRoles: [], createdBy: me.id,
+        cashMin: 0, cashMax: (db.settings && db.settings.cashLimit) || 0 };
+      db.users = db.users.filter(x => x.id !== id);
+      db.users.push(u);
+      FBX.uids = (FBX.uids || []).concat([String(u.id)]);
+      try { fbMarkSent('users', [u]); fbMarkSent('directory', [Object.assign({ id: u.id, name: u.name, role: u.fbRole, uid: u.uid })]); } catch (e3) { }
+      logAct('أضاف مندوب ' + nm);
+      pageNotice('ok', 'تم حفظ المندوب ' + nm + '. كلمة المرور الأولى 1234.');
+      render();
+    }).catch(function (err) { alert(fbUserErr(err)); });
+    return;
   }
   if (e.target.id === 'pf2') {
     e.preventDefault();

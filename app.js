@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.15';
+const BUILD = '2026-12-21.16';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -3182,7 +3182,7 @@ function page() {
           : '<p class="empty">لا توجد عهد مع الموظفين.</p>') +
         '<div class="head" style="margin-top:18px"><h2>سجل تحويل العهد</h2><p>من سلّم لمن، ومتى</p></div>' +
         (log.length ? '<div class="tablewrap"><table class="tb"><tr><th>الوقت</th><th>من</th><th>لـ</th><th>شحنات</th><th>مبالغ</th><th>من نفّذها</th></tr>' +
-          log.map(c => '<tr><td class="mono">' + c.ts + '</td><td>' + userName(c.from) + '</td><td>' + (c.to === me.id ? me.name : userName(c.to)) + '</td><td>' + c.orders + '</td><td>' + money(c.cash) + '</td><td>' + c.by + '</td></tr>').join('') + '</table></div>'
+          log.map(c => '<tr><td class="mono">' + c.ts + '</td><td>' + userName(c.from) + '</td><td>' + (c.to === me.id ? me.name : userName(c.to)) + '</td><td>' + (c.orders === undefined || c.orders === null ? '—' : c.orders) + '</td><td>' + money(c.cash) + '</td><td>' + c.by + '</td></tr>').join('') + '</table></div>'
           : '<p class="empty">لا توجد تحويلات عهد بعد.</p>');
       break;
     }

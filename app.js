@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.7';
+const BUILD = '2026-12-21.8';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -3715,8 +3715,8 @@ function page() {
 (function () {
   const st = document.createElement('style');
   st.textContent = '.tablewrap{overflow-x:auto}' +
-    '.tb td{max-width:260px;overflow-wrap:break-word;word-break:break-word}' +
-    '.tb td.mono{white-space:nowrap}' +
+    '.tb td{max-width:260px;white-space:normal !important;overflow-wrap:anywhere;word-break:break-word}' +
+    '.tb td.mono{white-space:nowrap !important}' +
     '.dfilters{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}' +
     '.dfilters .dmy{width:140px;text-align:center;font-variant-numeric:tabular-nums}' +
     '@media (max-width:560px){.dfilters{flex-direction:column;align-items:stretch}' +

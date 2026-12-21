@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.8';
+const BUILD = '2026-12-21.9';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -1531,7 +1531,7 @@ function impParse(text) {
     });
   });
   const missing = ['التاجر', 'اسم العميل', 'هاتف العميل', 'المحافظة', 'العنوان', 'المبلغ المطلوب'].filter(c => idx[c] < 0);
-  if (missing.length) return { items: [], bad: 0, skipped: 0, error: 'الملف ناقص أعمدة: ' + missing.join('، ') };
+  if (missing.length) return { items: [], bad: 0, skipped: 0, error: 'الملف ناقص أعمدة: ' + missing.join('، ') + '. إن كان الملف محفوظًا من إكسل فاحفظه بصيغة «CSV UTF-8» ثم ارفعه.' };
   const items = [];
   let skipped = 0;
   rows.slice(1).forEach((r, i) => {

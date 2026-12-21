@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.21';
+const BUILD = '2026-12-21.22';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -5478,7 +5478,10 @@ onSubmit(async e => {
       const badRoles = roles.filter(r => delegableRoles().indexOf(r) < 0);
       if (badRoles.length) { alert('لا يمكنك منح دور لا تملكه: ' + badRoles.map(r => ROLE[r] || r).join('، ')); return; }
     }
-    u.perms = u.role === 'manager' ? picked.filter(function (k) { return k === 'fee.view'; }) : picked;
+    // ما لا تعرضه الشاشة لهذا الدور لا يُسقط عند الحفظ (كان حفظ الصلاحيات يمحو صلاحيات قائمة)
+    const shownKeys = plist.map(function (p) { return p[0]; });
+    const untouched = (permsOf(u) || []).filter(function (k) { return shownKeys.indexOf(k) < 0; });
+    u.perms = u.role === 'manager' ? picked.filter(function (k) { return k === 'fee.view'; }) : untouched.concat(picked);
     u.addRoles = u.role === 'manager' ? [] : roles.filter(r => ADD_ROLES.indexOf(r) >= 0);
     logAct('عدّل صلاحيات ' + u.name + ': ' + picked.length + ' من ' + plist.length +
       (u.addRoles.length ? '، ينشئ: ' + u.addRoles.map(r => ROLE[r] || r).join('، ') : ''));

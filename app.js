@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.18';
+const BUILD = '2026-12-21.19';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -3754,6 +3754,7 @@ function page() {
   // فحص بدء العمل يظهر أعلى أول شاشة، مرة واحدة، فوق محتواها
   if (h && ['dash', 'mdash', 'cdash', 'sdash', 'csdash'].indexOf(db.view) >= 0) h = onboardNote() + h;
   $('#page').innerHTML = h;
+  skeletonIfLoading();
   // شاشات المال: علامة واضحة أن الأرقام محفوظة من آخر فتح حتى تصل قراءة جديدة
   if (FBX.cached && ['money', 'dayclose', 'reports', 'ledger', 'caccounts', 'cashboard', 'mdash'].indexOf(db.view) >= 0) {
     const note = document.createElement('div');
@@ -6853,22 +6854,27 @@ function uiToast(text, kind) {
 }
 // مؤشر العمل: شريط أعلى الصفحة يظهر فور بدء أي قراءة أو كتابة، وشاشة كاملة
 // عندما لا تكون هناك بيانات معروضة بعد. البيانات القديمة تبقى أثناء التحديث الهادئ
-const LOAD = { n: 0, txt: '', tok: 0, slow: null, first: true };
+const LOAD = { n: 0, txt: '', tok: 0, slow: null, first: true, vis: false, timer: null };
 function loadCss() {
   if (document.getElementById('loadCss')) return;
   const st = document.createElement('style');
   st.id = 'loadCss';
   st.textContent = '@keyframes loadSlide{0%{background-position:0 0}100%{background-position:-200% 0}}' +
-    '@keyframes loadSpin{0%{transform:rotate(0)}100%{transform:rotate(360deg)}}';
+    '@keyframes loadSpin{0%{transform:rotate(0)}100%{transform:rotate(360deg)}}' +
+    // صفوف هيكلية هادئة مكان الجدول أثناء أول تحميل: نفس ارتفاع الصفوف فلا يقفز التنسيق
+    '.sklwrap{display:flex;flex-direction:column;gap:10px;padding:10px 2px}' +
+    '.sklrow{display:flex;gap:12px;height:20px}' +
+    '.sklc{display:block;height:14px;border-radius:6px;background:linear-gradient(90deg,#e7ede9,#f5f8f6,#e7ede9);background-size:200% 100%;animation:loadSlide 1.5s linear infinite}' +
+    '.sklc.w1{width:20%}.sklc.w2{width:40%}.sklc.w3{width:22%}' +
+    '.empty{min-height:72px}';
   (document.head || document.documentElement).appendChild(st);
 }
 function loadPaint() {
-  const on = LOAD.n > 0;
+  // مؤشر واحد خفيف: شريط رفيع أعلى الصفحة، ولا يظهر إطلاقًا قبل نصف ثانية
+  const on = LOAD.n > 0 && LOAD.vis;
   const bar = document.getElementById('loadBar');
-  const pill = document.getElementById('loadPill');
-  const scr = document.getElementById('loadScreen');
   if (!on) {
-    [bar, pill, scr].forEach(function (e) { if (e) e.remove(); });
+    if (bar) bar.remove();
     if (document.body) document.body.removeAttribute('aria-busy');
     return;
   }
@@ -6876,42 +6882,28 @@ function loadPaint() {
   if (!bar) {
     const b = document.createElement('div');
     b.id = 'loadBar';
-    b.style.cssText = 'position:fixed;top:0;left:0;right:0;height:4px;z-index:130;' +
+    b.style.cssText = 'position:fixed;top:0;left:0;right:0;height:3px;z-index:130;' +
       'background:linear-gradient(90deg,#1c5c3a,#8fd0a8,#1c5c3a);background-size:200% 100%;animation:loadSlide 1.1s linear infinite';
     document.body.appendChild(b);
   }
-  if (!pill) {
-    const c = document.createElement('div');
-    c.id = 'loadPill';
-    c.style.cssText = 'position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:129;pointer-events:none;' +
-      'background:#111c;color:#fff;border-radius:999px;padding:7px 16px;font-size:14px;display:flex;gap:8px;align-items:center';
-    const sp = document.createElement('span');
-    sp.style.cssText = 'width:13px;height:13px;border-radius:50%;border:2px solid #fff6;border-top-color:#fff;animation:loadSpin .8s linear infinite';
-    const tx = document.createElement('span');
-    tx.id = 'loadPillText';
-    c.appendChild(sp); c.appendChild(tx);
-    document.body.appendChild(c);
-  }
-  const tx = document.getElementById('loadPillText');
-  if (tx) tx.textContent = LOAD.txt || 'جارٍ التحميل…';
-  const app = document.getElementById('app');
-  const shell = !!(app && !app.hidden && me);
-  if (!scr && LOAD.first && shell && !(FBX && FBX.cached)) {
-    const o = document.createElement('div');
-    o.id = 'loadScreen';
-    o.style.cssText = 'position:fixed;inset:0;z-index:128;background:#fffffff2;display:flex;flex-direction:column;' +
-      'gap:14px;align-items:center;justify-content:center;color:#1c3a2a;font-size:17px';
-    const sp = document.createElement('span');
-    sp.style.cssText = 'width:38px;height:38px;border-radius:50%;border:4px solid #1c5c3a33;border-top-color:#1c5c3a;animation:loadSpin .9s linear infinite';
-    const tx2 = document.createElement('span');
-    tx2.id = 'loadScreenText';
-    tx2.textContent = LOAD.txt || 'جارٍ تحميل البيانات…';
-    o.appendChild(sp); o.appendChild(tx2);
-    document.body.appendChild(o);
-  }
-  const st2 = document.getElementById('loadScreenText');
-  if (st2) st2.textContent = LOAD.txt || 'جارٍ تحميل البيانات…';
   if (document.body) document.body.setAttribute('aria-busy', 'true');
+}
+// صفوف هيكلية مكان المحتوى الفارغ أثناء التحميل فقط
+function skelBlock(rows) {
+  const r = rows || 5;
+  let h = '<div class="sklwrap" aria-hidden="true">';
+  for (let i = 0; i < r; i++) h += '<div class="sklrow"><span class="sklc w1"></span><span class="sklc w2"></span><span class="sklc w3"></span></div>';
+  return h + '</div>';
+}
+function skeletonIfLoading() {
+  if (!LOAD.n || !LOAD.vis) return;
+  const p = document.getElementById('page');
+  if (!p) return;
+  const em = p.querySelector('.empty');
+  if (!em) return;
+  const d = document.createElement('div');
+  d.innerHTML = skelBlock(5);
+  em.replaceWith(d.firstChild);
 }
 // كل بداية تزيد العدّاد ونهايتها تُنقصه، فلا يبقى المؤشر عالقًا إذا تداخلت عمليتان
 function loadStart(txt, opts) {
@@ -6919,7 +6911,16 @@ function loadStart(txt, opts) {
   LOAD.n++;
   LOAD.txt = txt || LOAD.txt || 'جارٍ التحميل…';
   const tok = ++LOAD.tok;
-  loadPaint();
+  if (!LOAD.vis) {
+    // لا يظهر شيء إن انتهت العملية أسرع من نصف ثانية
+    clearTimeout(LOAD.timer);
+    LOAD.timer = setTimeout(function () {
+      if (LOAD.tok !== tok || !LOAD.n) return;
+      LOAD.vis = true;
+      loadPaint();
+      skeletonIfLoading();
+    }, 500);
+  } else loadPaint();
   if (o.watch) {
     clearTimeout(LOAD.slow);
     LOAD.slow = setTimeout(function () {
@@ -6932,13 +6933,25 @@ function loadStart(txt, opts) {
 }
 function loadEnd() {
   LOAD.n = Math.max(0, LOAD.n - 1);
-  if (!LOAD.n) { clearTimeout(LOAD.slow); LOAD.slow = null; LOAD.txt = ''; }
+  if (!LOAD.n) {
+    clearTimeout(LOAD.slow); LOAD.slow = null; LOAD.txt = '';
+    clearTimeout(LOAD.timer); LOAD.timer = null; LOAD.vis = false;
+  }
   loadPaint();
 }
 // قراءة بيانات الشركة كاملة: المؤشر يعمل معها، ويُغلق في كل الحالات
 async function fbLoadAllW() {
   loadStart('جارٍ تحميل البيانات…', { watch: 40, retry: function () { softRefresh(); } });
-  try { const r = await fbLoadAll(); LOAD.first = false; syncClear(); return r; }
+  try {
+    let r;
+    try { r = await fbLoadAll(); }
+    catch (e1) {
+      // إعادة محاولة تلقائية واحدة بعد ثانية، ثم نترك المعالجة المعتادة للأخطاء
+      await new Promise(function (res) { setTimeout(res, 1000); });
+      r = await fbLoadAll();
+    }
+    LOAD.first = false; syncClear(); return r;
+  }
   finally { loadEnd(); }
 }
 // إشعار الصفحة: يُقرأ على الهاتف بلا تدقيق — نجاح بلون النجاح يختفي بعد قراءته،

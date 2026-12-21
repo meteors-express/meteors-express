@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.6';
+const BUILD = '2026-12-21.7';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -3714,7 +3714,10 @@ function page() {
 // على شاشة الموبايل تتكدس مرشحات التاريخ بدل ما تنضغط في سطر واحد
 (function () {
   const st = document.createElement('style');
-  st.textContent = '.dfilters{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}' +
+  st.textContent = '.tablewrap{overflow-x:auto}' +
+    '.tb td{max-width:260px;overflow-wrap:break-word;word-break:break-word}' +
+    '.tb td.mono{white-space:nowrap}' +
+    '.dfilters{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}' +
     '.dfilters .dmy{width:140px;text-align:center;font-variant-numeric:tabular-nums}' +
     '@media (max-width:560px){.dfilters{flex-direction:column;align-items:stretch}' +
     '.dfilters label{display:flex;flex-direction:column;align-items:stretch;gap:4px;width:100%}' +

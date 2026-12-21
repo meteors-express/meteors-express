@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.2';
+const BUILD = '2026-12-21.3';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -39,7 +39,7 @@ const PERMS = [
   ['users.add', 'إضافة مستخدمين', G_ADM],
   ['users.deactivate', 'إيقاف وتفعيل الحسابات', G_ADM],
   ['branches.manage', 'الفروع', G_ADM],
-  ['settings.manage', 'إعدادات السيستم', G_ADM]
+  ['settings.manage', 'إعدادات النظام', G_ADM]
 ];
 const SPERMS = [
   ['orders.note', 'يسجّل ملاحظة أو مكالمة على شحنات تجاره', 'تجاري'],
@@ -1047,7 +1047,7 @@ function officeItems(skip, strict) {
   if (can('branches.manage')) put('brs', 'الفروع');
   if (canManageUsers()) put('users', 'المستخدمين');
   if (can('audit.view')) put('audit', 'سجل الحركة');
-  if (can('settings.manage')) { put('notifs', 'الإشعارات'); put('settings', 'إعدادات السيستم'); }
+  if (can('settings.manage')) { put('notifs', 'الإشعارات'); put('settings', 'إعدادات النظام'); }
   return m;
 }
 // عناصر الدور الخاصة، كل واحد بصلاحيته
@@ -2588,7 +2588,7 @@ function page() {
         '<div class="tablewrap"><table class="tb"><tr><th>التاجر</th>' + (canFee() ? '<th>الباقي له</th>' : '') + '<th></th></tr>' +
         liveUsers().filter(u => u.role === 'merchant').map(u => '<tr><td>' + u.name + '</td>' + (canFee() ? '<td>' + money(o.filter(x => x.merchantId === u.id && dueOrder(x) && !x.paid).reduce((a, x) => a + payNet(x), 0)) + '</td>' : '') + '<td><button class="mini" data-printstmt="' + u.id + '">كشف التاجر</button></td></tr>').join('') + '</table></div>' +
         '<div class="tablewrap" style="margin-top:10px"><table class="tb"><tr><th>المندوب</th><th>معه الآن</th><th>مستحق له</th><th></th></tr>' +
-        liveUsers().filter(u => u.role === 'courier').map(u => '<tr><td>' + u.name + '</td><td>' + money(cashOf(courierOpen(u.id))) + '</td><td>' + money(courierOwed(u.id)) + '</td><td><button class="mini" data-printcourier="' + u.id + '">كشف المندوب</button></td></tr>').join('') + '</table></div>';
+        liveUsers().filter(u => u.role === 'courier').map(u => '<tr><td>' + u.name + '</td><td>' + money(cashOf(courierOpen(u.id))) + '</td><td>' + money(courierOwed(u.id)) + '</td><td>' + (canPrintCourier(u.id) ? '<button class="mini" data-printcourier="' + u.id + '">كشف المندوب</button>' : '') + '</td></tr>').join('') + '</table></div>';
       break;
     }
     case 'ret': {
@@ -2845,7 +2845,7 @@ function page() {
             '<td>' + (p.courierId ? userName(p.courierId) : '—') + '</td><td>' +
             ((p.status || 'new') === 'new' ? '<select class="sel" data-pc="' + p.id + '">' + liveUsers().filter(u => u.role === 'courier').map(u => '<option value="' + u.id + '">' + u.name + '</option>').join('') + '</select>' +
               '<button class="mini" data-assign="' + p.id + '">تحويل لمندوب</button>' : '') +
-            ((p.status || 'new') === 'new' || p.status === 'assigned' ? '<button class="mini" data-pcancel="' + p.id + '">إلغاء الطلب</button>' : '') +
+            (can('orders.assign') && ((p.status || 'new') === 'new' || p.status === 'assigned') ? '<button class="mini" data-pcancel="' + p.id + '">إلغاء الطلب</button>' : '') +
             '</td></tr>').join('') + '</table></div>'
           : '<p class="empty">' + (pAll.length ? 'لا توجد طلبات مطابقة للفلتر.' : 'لا توجد طلبات استلام.') + '</p>');
       break;
@@ -2909,7 +2909,7 @@ function page() {
         '<div class="tablewrap"><table class="tb"><tr><th>التاجر</th><th>مسلمة</th><th>تحصيل</th>' + (canFee() ? '<th>شحن الشركة</th><th>دُفع للتاجر</th><th>الباقي للتاجر</th>' : '') + '</tr>' +
         Object.keys(ms).map(k => '<tr><td>' + userName(Number(k)) + '</td><td>' + ms[k].delivered + '</td><td>' + money(ms[k].cod) + '</td>' + (canFee() ? '<td>' + money(ms[k].fees) + '</td><td>' + money(ms[k].paid) + '</td><td>' + money(ms[k].due) + '</td>' : '') + '</tr>').join('') + '</table></div>' +
         '<div class="searchbar"><input id="aq2" placeholder="بحث بالبوليصة أو التاجر أو اسم العميل أو الهاتف" value="' + (db.aq2 || '') + '"></div>' +
-        '<div class="head" style="margin-top:22px"><h2>مستحقات التاجر — شحنة بشحنة</h2><p>' + (remitOn ? remitHint() : 'الدفع متاح لكل طلب مسلَّم حسب إعدادات السيستم') + '</p></div>' +
+        '<div class="head" style="margin-top:22px"><h2>مستحقات التاجر — شحنة بشحنة</h2><p>' + (remitOn ? remitHint() : 'الدفع متاح لكل طلب مسلَّم حسب إعدادات النظام') + '</p></div>' +
         '<div class="filters"><label>طريقة دفع المستحقات <select class="sel" id="payMethod">' + PAY_METHODS.map(m => '<option>' + m + '</option>').join('') + '</select></label></div>' +
         '<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-bottom:12px">' +
         (canFee() ? '<div class="stat"><b>' + money(unpaid.filter(x => x.cash || !remitOn).reduce((a, x) => a + payNet(x), 0)) + '</b><span>متاح للدفع</span></div>' : '') +
@@ -3281,7 +3281,7 @@ function page() {
           ? '<div class="searchbar" style="margin-top:8px"><input id="new' + kind + '" placeholder="سبب جديد"><button class="mini" data-add' + kind + '="1">+ إضافة سبب</button></div>' +
             '<p class="hint">إذا حذفت سببًا فلن تتغير الطلبات القديمة المسجلة به، وسيظل ظاهرًا في كشوفها.</p>'
           : '<p class="hint">التعديل للمدير فقط. أنت تستخدم القائمة كما هي.</p>');
-      h = '<div class="head"><h2>إعدادات السيستم</h2><p>الإعدادات التي تتحكم في عمل النظام بالكامل</p></div>' +
+      h = '<div class="head"><h2>إعدادات النظام</h2><p>الإعدادات التي تتحكم في عمل النظام بالكامل</p></div>' +
         (me.role === 'manager' ? '<div class="head" style="margin-top:20px"><h2>النسخ الاحتياطي</h2><p>نسخة كاملة من كل البيانات، مع الكشوف والعهود وإيصالات الدفع، تنزلها وتحتفظ بها</p></div>' +
         '<div class="filters"><button class="main-btn" style="width:auto;padding:9px 18px" data-backup="1">تنزيل نسخة كاملة</button>' +
         '<button class="mini" data-pickrestore="1">استعادة نسخة</button>' +
@@ -3291,7 +3291,7 @@ function page() {
           ? '<div class="head" style="margin-top:20px"><h2>تصفير بيانات التشغيل</h2>' +
             '<p>يحذف كل الشحنات والعهود والمدفوعات وسجل الحركات والإشعارات نهائيًا، ويترك المستخدمين والإعدادات والأسعار والدليل كما هي. لا يمكن التراجع عن الحذف.</p></div>' +
             '<div class="card"><p>يُحذف: الشحنات، العهود وإقفال الأيام، إيصالات دفع التجار، سجل الحركات، الإشعارات.</p>' +
-            '<p>يبقى كما هو: المستخدمون، إعدادات السيستم، قوائم الأسعار، الفروع، دليل الأسماء، معرّفات الدخول.</p>' +
+            '<p>يبقى كما هو: المستخدمون، إعدادات النظام، قوائم الأسعار، الفروع، دليل الأسماء، معرّفات الدخول.</p>' +
             '<p class="hint">نزّل نسخة احتياطية قبل التصفير إن كنت تحتاج سجلًا لما دُفع للتجار والمناديب.</p>' +
             '<div class="filters"><button class="mini" data-resetcount="1">احسب ما سيُحذف</button></div>' +
             (db.resetCount ? '<div class="tablewrap"><table class="tb"><tr><th>البيانات</th><th>عدد المستندات</th></tr>' +
@@ -3388,7 +3388,7 @@ function page() {
           if (ru.emailInternal) {
             return '<div class="alert warn" style="margin-top:10px">' + ru.name + ' مسجل بدون بريد إلكتروني حقيقي، لذلك لا يمكن إرسال رابط إعادة تعيين له. '
               + 'يمكنه تغيير كلمة المرور من شاشة «كلمة المرور» وهو داخل، أو احذف الحساب وأنشئه من جديد بنفس رقم السجل ' + ru.id + '. '
-              + '<button class="mini" data-resetcancel="1">تمام</button></div>';
+              + '<button class="mini" data-resetcancel="1">إغلاق</button></div>';
           }
           return '<form class="form" id="rpw" style="margin-top:10px"><input type="hidden" name="uid" value="' + ru.id + '">' +
             '<label class="wide">البريد الإلكتروني: ' + ru.name + '<input name="remail" type="email" dir="ltr" value="' + (ru.email || '') + '" required></label>' +
@@ -3402,7 +3402,7 @@ function page() {
           const cur = (mu.email && String(mu.email).indexOf('@') >= 0) ? String(mu.email) : '';
           return '<form class="form" id="emf" style="margin-top:10px">' +
             '<label class="wide">بريد الدخول لحسابك: ' + mu.name + '<input name="newemail" type="email" dir="ltr" value="' + cur + '" required></label>' +
-            '<p class="hint wide">بهذا البريد تدخل إلى السيستم، وبه تُفتح الشاشة بعد قفل الخمول. تغييره يحتاج كلمة مرورك الحالية: إن رُفض التغيير، اخرج ثم ادخل مرة أخرى وأعد المحاولة.</p>' +
+            '<p class="hint wide">بهذا البريد تدخل إلى النظام، وبه تُفتح الشاشة بعد قفل الخمول. تغييره يحتاج كلمة مرورك الحالية: إن رُفض التغيير، اخرج ثم ادخل مرة أخرى وأعد المحاولة.</p>' +
             '<button class="main-btn" type="submit">حفظ بريد الدخول</button>' +
             '<button class="mini" type="button" data-myemailcancel="1" style="width:auto;justify-self:start">إلغاء</button></form>';
         })() : '') +
@@ -4660,6 +4660,9 @@ document.addEventListener('click', async e => {
     if (!(me.role === 'manager' || me.id === hid || can('custody.receive'))) return;
     printCustody(hid); return;
   }
+function canPrintCourier(cid) {
+  return !!(me && (me.role === 'manager' || (me.role === 'courier' && me.id === Number(cid)) || can('cash.confirm') || can('custody.close') || can('comm.pay')));
+}
   if (t = e.target.closest('[data-printcourier]')) {
     const cid = Number(t.dataset.printcourier);
     if (!(me.role === 'manager' || (me.role === 'courier' && me.id === cid) || can('cash.confirm') || can('custody.close') || can('comm.pay'))) return;
@@ -5423,7 +5426,7 @@ onSubmit(async e => {
     db.settings.lockMin = isNaN(lk) ? 15 : Math.max(0, lk);
     db.settings.requireRemit = f.get('requireRemit') ? 1 : 0;
     db.settings.branchScope = f.get('branchScope') ? 1 : 0;
-    logAct('حفظ إعدادات السيستم (محاولات: ' + before + ' ← ' + db.settings.maxAttempts + ')');
+    logAct('حفظ إعدادات النظام (محاولات: ' + before + ' ← ' + db.settings.maxAttempts + ')');
     paintBrands(); render(); resetLock(); return;
   }
   if (e.target.id === 'bf') {
@@ -7252,7 +7255,7 @@ async function fbSession(u) {
   // حالة الدخول قد تُبلَّغ مرتين لنفس المستخدم: نحمّل مرة واحدة
   if (FBX.sessionUid === u.uid && FBX.sessionDone) return;
   // جهاز يتبدّل عليه الحساب: بصمة الحساب السابق لا تُقارَن بحساب آخر،
-  // وإلا ظنّ السيستم أن صفوفًا اختفت فحاول حذفها من الخادم
+  // وإلا ظنّ النظام أن صفوفًا اختفت فحاول حذفها من الخادم
   if (FBX.sessionUid && FBX.sessionUid !== u.uid) { FBX.snap = {}; FBX.ver = {}; FBX.hold = {}; FBX.after = {}; }
   FBX.sessionUid = u.uid; FBX.sessionDone = false;
   FBX.user = u;

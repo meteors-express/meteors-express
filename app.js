@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.24';
+const BUILD = '2026-12-21.25';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -5440,17 +5440,20 @@ onSubmit(async e => {
     if (!phoneOk(mph)) { alert(PHONE_MSG); return; }
     // الحساب يُنشأ كاملًا (دخول + دور + دليل): الإنشاء المحلي وحده كان يحفظ الدور «موظف مخزن»
     // على الخادم، فيأخذ التاجر صلاحيات المكتب ولا يستطيع الدخول أصلًا
+    // بلا قائمة أسعار لا يستطيع التاجر رفع شحنة واحدة، فلا يُنشأ حساب معطّل
+    const plM = Number(f.get('mlist')) || 0;
+    if (!plM) { alert('اختر قائمة أسعار للتاجر. بلا قائمة لا يستطيع رفع أي شحنة.'); return; }
     const id = uid();
     const authEmail = 'u' + id + '@meteors-express.internal';
     const permsM = MPERMS_DEFAULT.slice();
     fbCreateUser({ id: id, name: nm, email: authEmail, emailInternal: true, phone: mph, username: 'merchant' + id,
       pass: '123456', fbRole: 'merchant', on: true, branch: 1, perms: permsM, createdBy: me.id,
-      priceList: Number(f.get('mlist')) || 0, gov: String(f.get('mgov') || ''), addr: String(f.get('maddr') || '')
+      priceList: plM, gov: String(f.get('mgov') || ''), addr: String(f.get('maddr') || '')
     }).then(function (newUid) {
       const u = { id: id, uid: newUid, name: nm, email: authEmail, emailInternal: true, phone: mph,
         username: 'merchant' + id, user: 'merchant' + id, pass: '', role: 'merchant', fbRole: 'merchant',
         branch: 1, on: true, perms: permsM, addRoles: [], createdBy: me.id,
-        priceList: Number(f.get('mlist')) || 0, terms: '', gov: String(f.get('mgov') || ''), addr: String(f.get('maddr') || '') };
+        priceList: plM, terms: '', gov: String(f.get('mgov') || ''), addr: String(f.get('maddr') || '') };
       db.users = db.users.filter(x => x.id !== id);
       db.users.push(u);
       FBX.uids = (FBX.uids || []).concat([String(u.id)]);

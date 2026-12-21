@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.5';
+const BUILD = '2026-12-21.6';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -721,8 +721,11 @@ function dayStats(date) {
   const paidCash = pays.filter(p => p.kind !== 'rev' && isCash(p)).reduce((a, p) => a + (Number(p.total) || 0), 0) -
     pays.filter(p => p.kind === 'rev' && isCash(p)).reduce((a, p) => a + (Number(p.total) || 0), 0);
   const commAll = (db.custodies || []).filter(c => c.type === 'commission' && !c.reversed && inD(c.ts));
-  const comm = commAll.reduce((a, c) => a + (Number(c.cash) || 0), 0);
-  const commCash = commAll.filter(c => (PAY_METHODS.indexOf(c.method) >= 0 ? c.method : PAY_METHODS[0]) === PAY_METHODS[0]).reduce((a, c) => a + (Number(c.cash) || 0), 0);
+  // عمولة خُصمت للمندوب عند إقفال عهدة (استلمها من التحصيل) تُحسب مصروفة، وتُخصم من المتوقع في الدرج
+  const commTaken = closes.filter(c => c.taken).reduce((a, c) => a + (Number(c.commission) || 0), 0);
+  const commTakenCash = closes.filter(c => c.taken && (PAY_METHODS.indexOf(c.method) >= 0 ? c.method : PAY_METHODS[0]) === PAY_METHODS[0]).reduce((a, c) => a + (Number(c.commission) || 0), 0);
+  const comm = commAll.reduce((a, c) => a + (Number(c.cash) || 0), 0) + commTaken;
+  const commCash = commAll.filter(c => (PAY_METHODS.indexOf(c.method) >= 0 ? c.method : PAY_METHODS[0]) === PAY_METHODS[0]).reduce((a, c) => a + (Number(c.cash) || 0), 0) + commTakenCash;
   const expected = (bm[PAY_METHODS[0]] || 0) - paidCash - commCash;
   return { date: date, delivered: delivered.length, collected: collected, bm: bm, received: received,
     paidM: paidM, paidCash: paidCash, comm: comm, commCash: commCash, expected: expected, rec: dayCloseRec(date) };

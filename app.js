@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.19';
+const BUILD = '2026-12-21.20';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -1363,7 +1363,7 @@ function tableSales(list) {
   }).join('');
 }
 function table(list, pick) {
-  if (!list.length) return '<p class="empty">لا توجد بيانات بعد.</p>';
+  if (!list.length) return '<p class="empty">لا توجد شحنات بعد. ابدأ برفع بوليصة من «شحنة جديدة»، أو ارفع ملفًا من «استيراد».</p>';
   const cap = Number(db.limitN) || 60;
   const shown = list.length > cap ? list.slice(0, cap) : list;
   const head = '<tr>' + (pick ? '<th class="pickcol">تحديد</th>' : '') + '<th>البوليصة</th><th>التاجر</th><th>المستلم</th><th>المحافظة</th><th>التحصيل</th><th>الحالة</th><th>المندوب</th><th>آخر حركة</th><th></th></tr>';
@@ -2168,7 +2168,7 @@ function syncAlerts() {
 }
 function notifListHtml() {
   const list = myNotifs();
-  if (!list.length) return '<p class="empty">لا توجد إشعارات.</p>';
+  if (!list.length) return '<p class="empty">لا توجد إشعارات. تصل هنا كل حركة على شحناتك ومدفوعاتك.</p>';
   return '<div class="filters" style="padding:0 0 8px"><button class="mini" data-nreadall="1">تحديد الكل كمقروء</button></div>' +
     list.map(n => '<div class="notif ' + (n.read ? '' : 'new') + '"><b>' + maskFeeText(n.text) + '</b><span>' + n.ts + '</span>' +
       (n.read ? '' : '<button class="mini" data-nread="' + n.id + '">تم</button>') + '</div>').join('');
@@ -2643,7 +2643,7 @@ function page() {
                   ? '<select class="sel" data-retpick="' + x.id + '">' + db.users.filter(u => u.role === 'courier' && u.on).map(u => '<option value="' + u.id + '">' + u.name + '</option>').join('') + '</select>' +
                     '<button class="mini" data-retassign="' + x.id + '">تسليم للتاجر مع مندوب</button>'
                   : '<span class="chip s-2">في المخزن</span>'))) + '</td></tr>').join('') + '</table></div>'
-          : '<p class="empty">لا توجد مرتجعات.</p>');
+          : '<p class="empty">لا توجد مرتجعات. يظهر هنا كل شحنة يرفضها العميل أو يتعذّر تسليمها، حتى تُسلَّم للتاجر.</p>');
       break;
     }
     case 'csdash': {
@@ -2858,7 +2858,7 @@ function page() {
           (x ? '<button class="mini" data-open="' + x.id + '">فتح الشحنة</button>' : '') + '</div></div>';
       };
       h = '<div class="head"><h2>طلبات تعديل التجار</h2><p>بعد خروج الطلب من حالة «مرفوع» يرسل التاجر طلبًا، ويبقى الطلب كما هو حتى يتم البت فيه</p></div>' +
-        (pend.length ? pend.map(card).join('') : '<p class="empty">لا توجد طلبات في الانتظار.</p>') +
+        (pend.length ? pend.map(card).join('') : '<p class="empty">لا توجد طلبات تعديل في الانتظار. يظهر هنا أي تعديل يطلبه تاجر على شحنة خرجت من حالة «مرفوع».</p>') +
         '<div class="head" style="margin-top:18px"><h2>آخر القرارات</h2><p>ما تمت الموافقة عليه وما رُفض، ومن قرره ومتى</p></div>' +
         (done.length ? '<div class="tablewrap"><table class="tb"><tr><th>البوليصة</th><th>التاجر</th><th>الطلب</th><th>القرار</th><th>من قرر</th><th>الوقت</th></tr>' +
           done.map(e => '<tr><td class="mono">' + code({ num: (db.orders.find(v => v.id === e.orderId) || {}).num || 0 }) + '</td><td>' + userName(e.merchantId) + '</td>' +
@@ -2900,7 +2900,7 @@ function page() {
               '<button class="mini" data-assign="' + p.id + '">تحويل لمندوب</button>' : '') +
             (can('orders.assign') && ((p.status || 'new') === 'new' || p.status === 'assigned') ? '<button class="mini" data-pcancel="' + p.id + '">إلغاء الطلب</button>' : '') +
             '</td></tr>').join('') + '</table></div>'
-          : '<p class="empty">' + (pAll.length ? 'لا توجد طلبات مطابقة للفلتر.' : 'لا توجد طلبات استلام.') + '</p>');
+          : '<p class="empty">' + (pAll.length ? 'لا توجد طلبات مطابقة للفلتر.' : 'لا توجد طلبات استلام. يطلبها التاجر عندما يريد من المندوب أن يمرّ عليه.') + '</p>');
       break;
     }
     case 'branch': {
@@ -3505,7 +3505,7 @@ function page() {
         '<button class="fbtn ' + (onlyUnread ? 'on' : '') + '" data-nfilter="' + (onlyUnread ? 'all' : 'unread') + '">' + (onlyUnread ? 'اعرض الكل' : 'غير المقروء فقط') + '</button></p></div>' +
         (list.length ? list.map(n => '<div class="notif ' + (n.read ? '' : 'new') + ' ' + (n.level || '') + '"><b>' + maskFeeText(n.text) + '</b><span>' + n.ts + '</span>' +
           (n.read ? '' : '<button class="mini" data-nread="' + n.id + '">تم</button>') + '</div>').join('')
-          : '<p class="empty">لا توجد إشعارات.</p>');
+          : '<p class="empty">لا توجد إشعارات. تصل هنا كل حركة على الشحنات والمدفوعات والعهود.</p>');
       break;
     }
     case 'audit': {
@@ -3617,7 +3617,7 @@ function page() {
         '<div class="head" style="margin-top:18px"><h2>مرتجعاتي</h2><p>الشحنات التي عادت إلى الشركة</p></div>' +
         (rets.length ? '<div class="tablewrap"><table class="tb"><tr><th>البوليصة</th><th>العميل</th><th>السبب</th><th>الحالة</th></tr>' +
           rets.map(x => '<tr><td class="mono">' + code(x) + '</td><td>' + x.cust.name + '</td><td>' + (x.reason || '—') + '</td><td>' + (x.toMerchant ? 'وصل إليك' : 'في الشركة') + '</td></tr>').join('') + '</table></div>'
-          : '<p class="empty">لا توجد مرتجعات.</p>');
+          : '<p class="empty">لا توجد مرتجعات. يظهر هنا كل شحنة عادت إليك من الشركة.</p>');
       break;
     }
     case 'cdash': {

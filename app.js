@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.14';
+const BUILD = '2026-12-21.15';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -195,7 +195,8 @@ function commFor(u, cod) {
   const c = commCfg(u);
   const v = Number(c.value) || 0;
   if (!v) return 0;
-  return c.mode === 'percent' ? Math.round((Number(cod) || 0) * v / 100) : v;
+  // العمولة بالنسبة تُحسب بالقرش: التقريب لكل شحنة إلى جنيه كامل كان يجعل 2.5% من 100 = 3 جنيهات
+  return c.mode === 'percent' ? Math.round((Number(cod) || 0) * v) / 100 : v;
 }
 // صافي الشركة من شحنة مسلَّمة = الشحن ناقص عمولة المندوب (نفس حساب لوحة المالك)
 function companyNetOf(list) {

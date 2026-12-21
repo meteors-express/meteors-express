@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.3';
+const BUILD = '2026-12-21.4';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -3719,6 +3719,10 @@ function page() {
 
 function openOrder(id) { db.orderId = id; db.view = 'order'; render(); }
 
+function canPrintCourier(cid) {
+  return !!(me && (me.role === 'manager' || (me.role === 'courier' && me.id === Number(cid)) || can('cash.confirm') || can('custody.close') || can('comm.pay')));
+}
+
 document.addEventListener('click', async e => {
   let t;
   if (t = e.target.closest('#navToggle')) {
@@ -4660,9 +4664,6 @@ document.addEventListener('click', async e => {
     if (!(me.role === 'manager' || me.id === hid || can('custody.receive'))) return;
     printCustody(hid); return;
   }
-function canPrintCourier(cid) {
-  return !!(me && (me.role === 'manager' || (me.role === 'courier' && me.id === Number(cid)) || can('cash.confirm') || can('custody.close') || can('comm.pay')));
-}
   if (t = e.target.closest('[data-printcourier]')) {
     const cid = Number(t.dataset.printcourier);
     if (!(me.role === 'manager' || (me.role === 'courier' && me.id === cid) || can('cash.confirm') || can('custody.close') || can('comm.pay'))) return;

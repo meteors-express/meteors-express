@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.11';
+const BUILD = '2026-12-21.12';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -428,6 +428,14 @@ function codeHit(o, q) {
   if (codeKey(code(o)).indexOf(k) >= 0) return true;
   const d = k.replace(/^SH/, '').replace(/^0+/, '');
   return d !== '' && /^[0-9]+$/.test(d) && String(o.num || 0).indexOf(d) === 0;
+}
+// توحيد البحث العربي: الهمزات والتاء المربوطة والياء والتشكيل والتطويل لا تفرّق النتيجة
+function arNorm(v) {
+  return String(v === null || v === undefined ? '' : v).toLowerCase()
+    .replace(/[\u064B-\u0652\u0670\u0640]/g, '')
+    .replace(/[\u0623\u0625\u0622\u0671]/g, '\u0627')
+    .replace(/\u0649/g, '\u064A')
+    .replace(/\u0629/g, '\u0647');
 }
 function now() {
   const d = new Date(), p = n => String(n).padStart(2, '0');
@@ -2519,7 +2527,7 @@ function page() {
       const q = (db.q || '').trim().toLowerCase();
       let list = o.filter(x => st === 'الكل' || x.state === st);
       if (me.role === 'staff' && db.settings && db.settings.branchScope) list = list.filter(x => x.branchId === me.branch);
-      if (q) list = list.filter(x => codeHit(x, q) || (x.cust.name + ' ' + x.cust.phone + ' ' + addrFull(x.cust) + ' ' + userName(x.merchantId)).toLowerCase().indexOf(q) >= 0);
+      if (q) list = list.filter(x => codeHit(x, q) || arNorm(x.cust.name + ' ' + x.cust.phone + ' ' + addrFull(x.cust) + ' ' + userName(x.merchantId)).indexOf(arNorm(q)) >= 0);
       searchQ = q;
       const scoped = me.role === 'staff' && db.settings && db.settings.branchScope;
       h = '<div class="head"><h2>الشحنات</h2><p>' + cnt(list.length, 'شحنة واحدة', 'شحنتين', 'شحنات') + (scoped ? ' — فرعك فقط (' + brName(me.branch) + ')' : '') + '</p>' +

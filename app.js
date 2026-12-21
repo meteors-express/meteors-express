@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.13';
+const BUILD = '2026-12-21.14';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -2854,7 +2854,7 @@ function page() {
           pList.map(p => '<tr><td>' + userName(p.merchantId) + '</td><td>' + esc(p.note || '') + '</td><td class="mono">' + p.ts + '</td>' +
             '<td>' + pLabel(p.status || 'new') + (p.canceled ? ' <span class="tsl">' + esc(p.canceled.by || '') + ' · ' + String(p.canceled.ts || '').slice(0, 16) + '</span>' : '') + '</td>' +
             '<td>' + (p.courierId ? userName(p.courierId) : '—') + '</td><td>' +
-            ((p.status || 'new') === 'new' ? '<select class="sel" data-pc="' + p.id + '">' + liveUsers().filter(u => u.role === 'courier').map(u => '<option value="' + u.id + '">' + u.name + '</option>').join('') + '</select>' +
+            ((p.status || 'new') === 'new' ? '<select class="sel" data-pc="' + p.id + '">' + liveUsers().filter(u => u.role === 'courier' && u.on).map(u => '<option value="' + u.id + '">' + u.name + '</option>').join('') + '</select>' +
               '<button class="mini" data-assign="' + p.id + '">تحويل لمندوب</button>' : '') +
             (can('orders.assign') && ((p.status || 'new') === 'new' || p.status === 'assigned') ? '<button class="mini" data-pcancel="' + p.id + '">إلغاء الطلب</button>' : '') +
             '</td></tr>').join('') + '</table></div>'

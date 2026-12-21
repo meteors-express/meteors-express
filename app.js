@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.26';
+const BUILD = '2026-12-21.28';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -679,6 +679,16 @@ function seed() {
 // سجل مدفوعات التجار: كل دفعة أو تسوية لها رقم، ويبقى أثرها بعد التراجع
 // طرق استلام النقد من المندوب، وتُسجَّل مع كل إقفال عهدة
 const PAY_METHODS = ['نقدي', 'فودافون كاش', 'إنستاباي', 'تحويل بنكي'];
+// كلمة مرور عشوائية قوية لحساب واحد: لا كلمة مشتركة بين الحسابات
+function randPass() {
+  const A = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  const n = 14, buf = new Uint32Array(n);
+  try { (window.crypto || window.msCrypto).getRandomValues(buf); }
+  catch (e) { for (let i = 0; i < n; i++) buf[i] = Math.floor(Math.random() * 1e9); }
+  let out = '';
+  for (let i = 0; i < n; i++) out += A[buf[i] % A.length];
+  return out;
+}
 function methodOf(el) {
   const v = String((el && el.value) || '').trim();
   return PAY_METHODS.indexOf(v) >= 0 ? v : PAY_METHODS[0];
@@ -3421,7 +3431,7 @@ function page() {
         '<label>الهاتف<input name="uphone" type="text" dir="ltr" placeholder="01xxxxxxxxx"></label>' +
         '<label>اسم المستخدم<input name="uusername" type="text" dir="ltr" placeholder="مثال: nour"></label>' +
         (FB_ONLINE ?
-          '<label>كلمة المرور<input name="upass" type="password" dir="ltr" minlength="6" required placeholder="٦ حروف على الأقل"></label>' +
+          '<label>كلمة المرور (مولّدة، ويمكن تغييرها)<input name="upass" type="text" dir="ltr" minlength="6" required value="' + (db.newPass || (db.newPass = randPass())) + '"></label>' +
           '<label>رقم سجل موجود (عند إعادة إنشاء حساب لتاجر نشط)<input name="urecid" type="number" min="0" placeholder="اتركه فارغًا لحساب جديد"></label>' : '') +
         '<label>الدور<select name="urole">' + (FB_ONLINE
           ? Object.keys(FB_ROLE_LABEL).filter(r => addableRoles().indexOf(FB_APP_ROLE[r] || 'staff') >= 0).map(r => '<option value="' + r + '"' + (r === 'warehouse' ? ' selected' : '') + '>' + FB_ROLE_LABEL[r] + '</option>').join('')
@@ -3486,7 +3496,8 @@ function page() {
       break;
     }
     case 'pass': {
-      h = '<div class="head"><h2>كلمة المرور</h2><p>غيّر كلمة مرور حسابك — اكتب كلمة المرور الحالية</p></div>' +
+      h = (me.mustChange ? '<div class="alert warn">هذا حساب جديد: عيّن كلمة مرورك الآن. لا تشاركها مع أحد، ولا يعرفها غيرك.</div>' : '') +
+        '<div class="head"><h2>كلمة المرور</h2><p>غيّر كلمة مرور حسابك — اكتب كلمة المرور الحالية</p></div>' +
         (FB_ONLINE
           ? '<form class="form" id="pwf">' +
             '<label>كلمة المرور الحالية<input name="pwold" type="password" dir="ltr" autocomplete="current-password" required></label>' +
@@ -5311,14 +5322,14 @@ onSubmit(async e => {
         if (res[1]) { reset(); alert('اسم المستخدم مستخدم بالفعل.'); return; }
         const authEmail = emailIn || ('u' + newId + '@meteors-express.internal');
         return fbCreateUser({
-          id: newId, name: name, email: authEmail, emailInternal: !emailIn,
+          id: newId, name: name, email: authEmail, emailInternal: !emailIn, mustChange: true,
           phone: phoneIn, username: userIn, pass: pass, fbRole: role,
           on: !!f.get('uon'), branch: Number(f.get('ubranch')) || 1, perms: perms, createdBy: me.id,
           priceList: role === 'merchant' ? (priceIn || Number(((db.priceLists || [])[0] || {}).id) || 0) : undefined
         }).then(newUid => {
           const u = {
             id: newId, uid: newUid, name: name, email: authEmail, emailInternal: !emailIn,
-            phone: phoneIn, username: userIn, user: userIn || authEmail, pass: '',
+            phone: phoneIn, username: userIn, user: userIn || authEmail, pass: '', mustChange: true,
             role: FB_APP_ROLE[role] || 'staff', fbRole: role, branch: Number(f.get('ubranch')) || 1,
             on: !!f.get('uon'), perms: perms, addRoles: [], createdBy: me.id
           };
@@ -5331,7 +5342,9 @@ onSubmit(async e => {
           try { fbMarkSent('users', [u]); fbMarkSent('directory', [Object.assign({ id: u.id, name: u.name, role: u.fbRole, uid: u.uid }, u.fbRole === 'merchant' ? { phone: u.phone || '', gov: u.gov || '', addr: u.addr || '' } : {})]); } catch (e3) { }
           logAct('أضاف مستخدم ' + name + ' (' + FB_ROLE_LABEL[role] + ')' + (perms.length ? ' بصلاحيات: ' + perms.length : ''));
           notify(['manager'], 'مستخدم جديد: ' + name + ' — ' + FB_ROLE_LABEL[role]);
-          pageNotice('ok', 'تم حفظ المستخدم ' + name + '.');
+          const pwUsed = String((document.querySelector('[name="upass"]') || {}).value || '');
+          db.newPass = randPass();
+          pageNotice('ok', 'تم حفظ المستخدم ' + name + '. كلمة مروره الأولى (تُعرض مرة واحدة، ويلزمه تغييرها عند أول دخول): ' + pwUsed, { copy: pwUsed });
           render();
         });
       }).catch(err => { reset(); userErr(fbUserErr(err)); });
@@ -5367,7 +5380,12 @@ onSubmit(async e => {
     const cu = FBX.auth.currentUser;
     cu.reauthenticateWithCredential(firebase.auth.EmailAuthProvider.credential(cu.email, oldP))
       .then(() => cu.updatePassword(n1))
-      .then(() => { alert('تم تغيير كلمة المرور.'); e.target.reset(); })
+      .then(() => {
+        const mu = db.users.find(x => x.uid === cu.uid);
+        if (mu && mu.mustChange) { mu.mustChange = false; save(); }
+        alert('تم تغيير كلمة المرور.');
+        e.target.reset();
+      })
       .catch(err => {
         const c = (err && err.code) || '';
         if (c === 'auth/wrong-password' || c === 'auth/invalid-credential') alert('كلمة المرور الحالية غير صحيحة.');
@@ -5446,13 +5464,14 @@ onSubmit(async e => {
     const id = uid();
     const authEmail = 'u' + id + '@meteors-express.internal';
     const permsM = MPERMS_DEFAULT.slice();
+    const pwM = randPass();
     fbCreateUser({ id: id, name: nm, email: authEmail, emailInternal: true, phone: mph, username: 'merchant' + id,
-      pass: '123456', fbRole: 'merchant', on: true, branch: 1, perms: permsM, createdBy: me.id,
+      pass: pwM, mustChange: true, fbRole: 'merchant', on: true, branch: 1, perms: permsM, createdBy: me.id,
       priceList: plM, gov: String(f.get('mgov') || ''), addr: String(f.get('maddr') || '')
     }).then(function (newUid) {
       const u = { id: id, uid: newUid, name: nm, email: authEmail, emailInternal: true, phone: mph,
         username: 'merchant' + id, user: 'merchant' + id, pass: '', role: 'merchant', fbRole: 'merchant',
-        branch: 1, on: true, perms: permsM, addRoles: [], createdBy: me.id,
+        branch: 1, on: true, perms: permsM, addRoles: [], createdBy: me.id, mustChange: true,
         priceList: plM, terms: '', gov: String(f.get('mgov') || ''), addr: String(f.get('maddr') || '') };
       db.users = db.users.filter(x => x.id !== id);
       db.users.push(u);
@@ -5463,7 +5482,7 @@ onSubmit(async e => {
           { phone: u.phone || '', gov: u.gov || '', addr: u.addr || '' })]);
       } catch (e3) { }
       logAct('أضاف تاجر ' + nm);
-      pageNotice('ok', 'تم حفظ التاجر ' + nm + '. كلمة المرور الأولى 123456 ويغيّرها من شاشته.');
+      pageNotice('ok', 'تم حفظ التاجر ' + nm + '. كلمة مروره الأولى (تُعرض مرة واحدة، ويلزمه تغييرها عند أول دخول): ' + pwM, { copy: pwM });
       render();
     }).catch(function (err) { alert(fbUserErr(err)); });
     return;
@@ -5479,19 +5498,20 @@ onSubmit(async e => {
     const id = uid();
     const authEmail = 'u' + id + '@meteors-express.internal';
     const brC = Number(f.get('cbranch')) || 1;
+    const pwC = randPass();
     fbCreateUser({ id: id, name: nm, email: authEmail, emailInternal: true, phone: cph, username: 'courier' + id,
-      pass: '123456', fbRole: 'courier', on: true, branch: brC, perms: [], createdBy: me.id
+      pass: pwC, mustChange: true, fbRole: 'courier', on: true, branch: brC, perms: [], createdBy: me.id
     }).then(function (newUid) {
       const u = { id: id, uid: newUid, name: nm, email: authEmail, emailInternal: true, phone: cph,
         username: 'courier' + id, user: 'courier' + id, pass: '', role: 'courier', fbRole: 'courier',
-        branch: brC, on: true, perms: [], addRoles: [], createdBy: me.id,
+        branch: brC, on: true, perms: [], addRoles: [], createdBy: me.id, mustChange: true,
         cashMin: 0, cashMax: (db.settings && db.settings.cashLimit) || 0 };
       db.users = db.users.filter(x => x.id !== id);
       db.users.push(u);
       FBX.uids = (FBX.uids || []).concat([String(u.id)]);
       try { fbMarkSent('users', [u]); fbMarkSent('directory', [Object.assign({ id: u.id, name: u.name, role: u.fbRole, uid: u.uid })]); } catch (e3) { }
       logAct('أضاف مندوب ' + nm);
-      pageNotice('ok', 'تم حفظ المندوب ' + nm + '. كلمة المرور الأولى 123456.');
+      pageNotice('ok', 'تم حفظ المندوب ' + nm + '. كلمة مروره الأولى (تُعرض مرة واحدة، ويلزمه تغييرها عند أول دخول): ' + pwC, { copy: pwC });
       render();
     }).catch(function (err) { alert(fbUserErr(err)); });
     return;
@@ -7016,6 +7036,22 @@ function pageNotice(kind, text, opts) {
   t.id = 'pageNoticeText';
   t.style.cssText = 'flex:1;font-weight:600';
   t.textContent = String(text || '');
+  if (o.copy) {
+    const cb = document.createElement('button');
+    cb.type = 'button';
+    cb.className = 'mini';
+    cb.textContent = 'نسخ كلمة المرور';
+    cb.style.cssText = 'background:#fff;color:#123;border:0;padding:8px 12px;border-radius:8px;font-weight:700;cursor:pointer';
+    cb.onclick = function () {
+      const done = function () { cb.textContent = 'تم النسخ'; };
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(o.copy).then(done, done);
+        else { const ta = document.createElement('textarea'); ta.value = o.copy; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); done(); }
+      } catch (e) { cb.textContent = 'حدّد النص وانسخه يدويًا'; }
+    };
+    t.appendChild(document.createElement('br'));
+    t.appendChild(cb);
+  }
   const box = document.createElement('span');
   box.style.cssText = 'display:flex;gap:8px;flex:none';
   if (o.retry) {
@@ -7499,6 +7535,8 @@ async function fbSession(u) {
     render(); return;
   }
   me = db.users.find(x => x.uid === u.uid) || me;
+  // حساب جديد لم يعيّن كلمة مروره بعد: نفتح له شاشة كلمة المرور أولًا
+  if (me && me.mustChange) { db.view = 'pass'; render(); }
   FBX.cached = false;
   try { localStorage.setItem('meteors_last_uid', u.uid); } catch (e) { }
   fbSyncChip();
@@ -7565,6 +7603,7 @@ async function fbCreateUser(d) {
   };
   // قائمة أسعار التاجر جزء من حسابه: بلا كتابتها لا يستطيع رفع بوليصة واحدة
   if (d.fbRole === 'merchant') userDoc.priceList = Number(d.priceList) || 0;
+  if (d.mustChange) userDoc.mustChange = true;
   await FBX.db.collection('users').doc(newUid).set(userDoc, { merge: false });
   const dirDoc = { id: d.id, name: d.name, role: d.fbRole, uid: newUid };
   if (d.role === 'merchant' || d.fbRole === 'merchant') { dirDoc.phone = d.phone || ''; dirDoc.gov = d.gov || ''; dirDoc.addr = d.addr || ''; }

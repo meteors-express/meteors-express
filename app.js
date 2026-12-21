@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.29';
+const BUILD = '2026-12-21.30';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -1378,7 +1378,7 @@ function table(list, pick) {
   const shown = list.length > cap ? list.slice(0, cap) : list;
   const head = '<tr>' + (pick ? '<th class="pickcol">تحديد</th>' : '') + '<th>البوليصة</th><th>التاجر</th><th>المستلم</th><th>المحافظة</th><th>التحصيل</th><th>الحالة</th><th>المندوب</th><th>آخر حركة</th><th></th></tr>';
   const body = shown.map(o =>
-    '<tr>' + (pick ? '<td class="pickcell"><input type="checkbox" class="pick" data-pickgrp="ship" data-wpick="' + o.id + '"></td>' : '') + '<td class="mono">' + code(o) + yearTag(o) + (searchQ ? '<span class="mchip">' + matchField(o, searchQ) + '</span>' : '') + '</td><td>' + userName(o.merchantId) + '</td><td>' + o.cust.name + '</td><td>' + o.cust.gov + '</td><td>' + money(o.cod) + '</td>' +
+    '<tr>' + (pick ? '<td class="pickcell"><input type="checkbox" class="pick" data-pickgrp="ship" data-wpick="' + o.id + '"' + (picked('ship', o.id) ? ' checked' : '') + '></td>' : '') + '<td class="mono">' + code(o) + yearTag(o) + (searchQ ? '<span class="mchip">' + matchField(o, searchQ) + '</span>' : '') + '</td><td>' + userName(o.merchantId) + '</td><td>' + o.cust.name + '</td><td>' + o.cust.gov + '</td><td>' + money(o.cod) + '</td>' +
     '<td><span class="chip s-' + STATES.indexOf(o.state) + '">' + o.state + '</span>' + (o.needFollow ? '<i class="sub2 pending">متابعة مبيعات</i>' : '') + '</td><td>' + (o.courierId ? userName(o.courierId) : '—') + '</td>' +
     '<td class="mono">' + lastMove(o) + '</td>' +
     '<td><button class="mini" data-open="' + o.id + '">فتح</button>' +
@@ -2727,7 +2727,7 @@ function page() {
       const couriers = db.users.filter(u => u.role === 'courier' && u.on);
       const openOf = u => db.orders.filter(x => x.courierId === u.id && (x.state === 'قيد التوصيل' || x.state === 'قيد المرتجع')).length;
       const row = (x, grp) => '<tr class="pickrow" data-pickrow="' + x.id + '">' +
-        '<td class="pickcell"><input type="checkbox" class="pick" data-pickgrp="' + grp + '" data-pick="' + x.id + '"></td>' +
+        '<td class="pickcell"><input type="checkbox" class="pick" data-pickgrp="' + grp + '" data-pick="' + x.id + '"' + (picked(grp, x.id) ? ' checked' : '') + '></td>' +
         '<td class="mono">' + code(x) + '</td><td>' + userName(x.merchantId) + '</td><td>' + x.cust.name + '</td>' +
         '<td>' + x.cust.gov + '</td><td>' + money(x.cod) + '</td><td class="mono">' + lastMove(x) + '</td></tr>';
       const head = '<tr><th class="pickcol">تحديد</th><th>البوليصة</th><th>التاجر</th><th>العميل</th><th>المحافظة</th><th>تحصيل</th><th>آخر حركة</th></tr>';
@@ -4146,12 +4146,20 @@ document.addEventListener('click', async e => {
   if (t = e.target.closest('[data-ff]')) { db.ffilter = t.dataset.ff; render(); return; }
   if (t = e.target.closest('[data-selall]')) {
     const g = t.dataset.selall;
-    document.querySelectorAll('input.pick[data-pickgrp="' + g + '"]').forEach(el => { el.checked = true; });
+    const st = pickStore(g);
+    document.querySelectorAll('input.pick[data-pickgrp="' + g + '"]').forEach(el => {
+      el.checked = true;
+      st[String(el.dataset.wpick || el.dataset.pick || '')] = 1;
+    });
     syncPickCounts(); return;
   }
   if (t = e.target.closest('[data-selnone]')) {
     const g = t.dataset.selnone;
-    document.querySelectorAll('input.pick[data-pickgrp="' + g + '"]').forEach(el => { el.checked = false; });
+    const st = pickStore(g);
+    document.querySelectorAll('input.pick[data-pickgrp="' + g + '"]').forEach(el => {
+      el.checked = false;
+      delete st[String(el.dataset.wpick || el.dataset.pick || '')];
+    });
     syncPickCounts(); return;
   }
   if (t = e.target.closest('[data-pickrow]')) {
@@ -5802,14 +5810,22 @@ function syncPickCounts() {
   });
   const b = document.querySelector('#wpickBtn');
   if (b) {
-    const n = document.querySelectorAll('input.pick[data-pickgrp="ship"]:checked').length;
+    const n = document.querySelectorAll('input.pick[data-pickgrp="ship"]:checked').length
+      || Object.keys((db.picks && db.picks.ship) || {}).length;
     b.textContent = n ? 'طباعة المحدد (' + n + ')' : 'طباعة المحدد';
     b.classList.toggle('off', !n);
   }
 }
 
+// التحديد يبقى محفوظًا أثناء تغيير الورق أو عدد النسخ، فلا يضيع اختيار المستخدم
+function pickStore(g) { db.picks = db.picks || {}; return (db.picks[g] = db.picks[g] || {}); }
+function picked(g, id) { return !!(db.picks && db.picks[g] && db.picks[g][String(id)]); }
 document.addEventListener('change', e => {
   if (e.target.classList && e.target.classList.contains('pick')) {
+    const g = e.target.dataset.pickgrp || 'ship';
+    const id = String(e.target.dataset.wpick || e.target.dataset.pick || '');
+    const st = pickStore(g);
+    if (e.target.checked) st[id] = 1; else delete st[id];
     syncPickCounts();
     return;
   }

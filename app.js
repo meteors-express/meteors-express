@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.25';
+const BUILD = '2026-12-21.26';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -2835,7 +2835,7 @@ function page() {
               '<div class="filters"><label>التاجر <select class="sel" id="collectMerchant">' +
               withDebt.map(u => '<option value="' + u.id + '">' + u.name + ' — عليه ' + money(-netDueOf(u.id)) + '</option>').join('') +
               '</select></label>' +
-              '<label>المبلغ المحصَّل<input id="collectAmount" type="number" min="1" step="1" value="' + Math.ceil(-netDueOf(withDebt[0].id)) + '"></label>' +
+              '<label>المبلغ المحصَّل<input id="collectAmount" type="number" min="0.01" step="0.01" value="' + Math.ceil(-netDueOf(withDebt[0].id)) + '"></label>' +
               '<label>الطريقة <select class="sel" id="collectMethod">' + PAY_METHODS.map(m => '<option>' + m + '</option>').join('') + '</select></label>' +
               '<button class="main-btn" style="width:auto;padding:9px 18px" data-collectdebt="1">تحصيل</button></div>'
             : '') +
@@ -3284,7 +3284,7 @@ function page() {
             ? '<div class="alert info">هذا اليوم أُقفل ثم تُرجع عن إقفاله' + ((dayCloseAny(dp) || {}).revTs ? ' في ' + dayCloseAny(dp).revTs : '') + '. سجل الإقفال باقٍ في السجل، ولا يُقفل اليوم مرة أخرى — سجّل الفرق في ملاحظة على الحركة، أو يطلب من المالك حذف سجل الإقفال المتراجع من السجل المالي.</div>'
             : '<div class="head" style="margin-top:16px"><h2>إقفال اليوم</h2><p>اكتب النقدية المعدودة في الدرج؛ الفرق يُسجَّل كما هو ولا يُعدّل</p></div>' +
             '<form class="form" id="dcf"><input type="hidden" name="ddate" value="' + dp + '">' +
-            '<label>النقدية المعدودة — المتوقع في الدرج ' + money(d.expected) + '<input name="dcount" type="number" min="0" step="1" value="' + Math.max(0, d.expected) + '" required></label>' +
+            '<label>النقدية المعدودة — المتوقع في الدرج ' + money(d.expected) + '<input name="dcount" type="number" min="0" step="0.01" value="' + Math.max(0, d.expected) + '" required></label>' +
             '<p class="hint">عدّ النقدية حتى تصل إلى ' + money(d.expected) + '. أي فرق يُسجَّل كما هو ويحتاج تأكيدًا صريحًا.</p>' +
             '<label class="wide">ملاحظة<input name="dnote" placeholder="مثال: فرق 20 ج.م مع مندوب"></label>' +
             '<button class="main-btn" type="submit">إقفال اليوم</button></form>'));

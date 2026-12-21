@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.30';
+const BUILD = '2026-12-21.31';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -3766,6 +3766,14 @@ function page() {
   if (h && ['dash', 'mdash', 'cdash', 'sdash', 'csdash'].indexOf(db.view) >= 0) h = onboardNote() + h;
   $('#page').innerHTML = h;
   skeletonIfLoading();
+  if (db.view === 'ship' && typeof syncPickCounts === 'function') { try { syncPickCounts(); } catch (e) { } }
+  // من عليه تعيين كلمة مرور يرى التنبيه في كل شاشة حتى يعيّنها
+  if (me && me.mustChange && db.view !== 'pass') {
+    const bw = document.createElement('div');
+    bw.className = 'alert warn';
+    bw.innerHTML = 'حسابك جديد ولم تعيّن كلمة مرورك بعد. <button class="mini" data-go="pass">عيّن كلمة مرورك الآن</button>';
+    $('#page').insertBefore(bw, $('#page').firstChild);
+  }
   // شاشات المال: علامة واضحة أن الأرقام محفوظة من آخر فتح حتى تصل قراءة جديدة
   if (FBX.cached && ['money', 'dayclose', 'reports', 'ledger', 'caccounts', 'cashboard', 'mdash'].indexOf(db.view) >= 0) {
     const note = document.createElement('div');

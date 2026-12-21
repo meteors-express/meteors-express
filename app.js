@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.10';
+const BUILD = '2026-12-21.11';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -4891,7 +4891,11 @@ onSubmit(async e => {
       // يبقى على نموذج البوليصة: الكاتب يُدخل بوليصات متتالية بلا إعادة تحميل ولا فقد مؤشر
       db.view = me.role === 'merchant' ? 'mnew' : 'new';
       render();
-      pageNotice('ok', 'تم حفظ الشحنة ' + code(db.orders[db.orders.length - 1]) + '. النموذج جاهز للشحنة التالية.');
+      if (!(feeOut > 0) && me.role !== 'merchant') {
+        pageNotice('bad', 'تم حفظ الشحنة ' + code(db.orders[db.orders.length - 1]) + ' بسعر شحن صفر: التاجر «' + userName(merchantId) + '» بلا قائمة أسعار مربوطة أو محافظة «' + govIn + '» غير مسعّرة في قائمته. راجع قائمة الأسعار.');
+      } else {
+        pageNotice('ok', 'تم حفظ الشحنة ' + code(db.orders[db.orders.length - 1]) + '. النموذج جاهز للشحنة التالية.');
+      }
       const first = document.querySelector('#f [name="cname"]');
       if (first) setTimeout(function () { try { first.focus(); } catch (e) { } }, 60);
     };

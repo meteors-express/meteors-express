@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.23';
+const BUILD = '2026-12-21.24';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -5444,7 +5444,7 @@ onSubmit(async e => {
     const authEmail = 'u' + id + '@meteors-express.internal';
     const permsM = MPERMS_DEFAULT.slice();
     fbCreateUser({ id: id, name: nm, email: authEmail, emailInternal: true, phone: mph, username: 'merchant' + id,
-      pass: '1234', fbRole: 'merchant', on: true, branch: 1, perms: permsM, createdBy: me.id,
+      pass: '123456', fbRole: 'merchant', on: true, branch: 1, perms: permsM, createdBy: me.id,
       priceList: Number(f.get('mlist')) || 0, gov: String(f.get('mgov') || ''), addr: String(f.get('maddr') || '')
     }).then(function (newUid) {
       const u = { id: id, uid: newUid, name: nm, email: authEmail, emailInternal: true, phone: mph,
@@ -5460,7 +5460,7 @@ onSubmit(async e => {
           { phone: u.phone || '', gov: u.gov || '', addr: u.addr || '' })]);
       } catch (e3) { }
       logAct('أضاف تاجر ' + nm);
-      pageNotice('ok', 'تم حفظ التاجر ' + nm + '. كلمة المرور الأولى 1234 ويغيّرها من شاشته.');
+      pageNotice('ok', 'تم حفظ التاجر ' + nm + '. كلمة المرور الأولى 123456 ويغيّرها من شاشته.');
       render();
     }).catch(function (err) { alert(fbUserErr(err)); });
     return;
@@ -5477,7 +5477,7 @@ onSubmit(async e => {
     const authEmail = 'u' + id + '@meteors-express.internal';
     const brC = Number(f.get('cbranch')) || 1;
     fbCreateUser({ id: id, name: nm, email: authEmail, emailInternal: true, phone: cph, username: 'courier' + id,
-      pass: '1234', fbRole: 'courier', on: true, branch: brC, perms: [], createdBy: me.id
+      pass: '123456', fbRole: 'courier', on: true, branch: brC, perms: [], createdBy: me.id
     }).then(function (newUid) {
       const u = { id: id, uid: newUid, name: nm, email: authEmail, emailInternal: true, phone: cph,
         username: 'courier' + id, user: 'courier' + id, pass: '', role: 'courier', fbRole: 'courier',
@@ -5488,7 +5488,7 @@ onSubmit(async e => {
       FBX.uids = (FBX.uids || []).concat([String(u.id)]);
       try { fbMarkSent('users', [u]); fbMarkSent('directory', [Object.assign({ id: u.id, name: u.name, role: u.fbRole, uid: u.uid })]); } catch (e3) { }
       logAct('أضاف مندوب ' + nm);
-      pageNotice('ok', 'تم حفظ المندوب ' + nm + '. كلمة المرور الأولى 1234.');
+      pageNotice('ok', 'تم حفظ المندوب ' + nm + '. كلمة المرور الأولى 123456.');
       render();
     }).catch(function (err) { alert(fbUserErr(err)); });
     return;

@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.4';
+const BUILD = '2026-12-21.5';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -2879,8 +2879,10 @@ function page() {
           if (['مرفوع', 'في المخزن'].indexOf(x.state) < 0) return '<tr><td class="mono">' + code(x) + '</td><td>' + brName(x.branchId) + '</td><td>' + x.state + '</td>' +
             '<td><span class="tsl">لا تُحوَّل وهي مع المندوب — تُستلم في المخزن أولًا</span></td></tr>';
           return '<tr><td class="mono">' + code(x) + '</td><td>' + brName(x.branchId) + '</td><td>' + x.state + '</td><td>' +
-            '<select class="sel" data-br="' + x.id + '">' + db.branches.filter(b => b.id !== x.branchId).map(b => '<option value="' + b.id + '">' + b.name + '</option>').join('') + '</select> ' +
-            '<button class="mini" data-move="' + x.id + '">تحويل</button></td></tr>';
+            (db.branches.filter(b => b.id !== x.branchId).length
+              ? '<select class="sel" data-br="' + x.id + '">' + db.branches.filter(b => b.id !== x.branchId).map(b => '<option value="' + b.id + '">' + b.name + '</option>').join('') + '</select> ' +
+                '<button class="mini" data-move="' + x.id + '">تحويل</button>'
+              : '<span class="tsl">لا يوجد فرع آخر للتحويل إليه</span>') + '</td></tr>';
         }).join('') + '</table></div>';
       break;
     }
@@ -3802,7 +3804,10 @@ document.addEventListener('click', async e => {
     if (!NEXT[x.state].length) { alert('الشحنة مغلقة، فلا تُحوَّل بين فرع وآخر.'); return; }
     if (['مرفوع', 'في المخزن'].indexOf(x.state) < 0) { alert('لا تُحوَّل الشحنة بين الفروع وهي «' + x.state + '». التحويل للشحنات في المخزن أو التي لم تُستلم بعد.'); return; }
     const s = document.querySelector('[data-br="' + x.id + '"]');
-    x.moveTo = Number(s.value);
+    const toId = Number(s && s.value);
+    if (!toId || !db.branches.some(b => b.id === toId)) { alert('اختر الفرع الذي تُحوَّل إليه الشحنة أولًا.'); return; }
+    if (toId === x.branchId) { alert('الشحنة في هذا الفرع بالفعل.'); return; }
+    x.moveTo = toId;
     x.hist.push({ ts: now(), by: me.name, text: 'تحويل من ' + brName(x.branchId) + ' لـ ' + brName(x.moveTo) });
     notify(['manager', 'staff'], 'تحويل الشحنة ' + code(x) + ' لفرع ' + brName(x.moveTo));
     render(); return;

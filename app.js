@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-20.7';
+const BUILD = '2026-12-21.1';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -383,8 +383,10 @@ function fbCreateChunk(drafts) {
   return run(2);
 }
 // تعديل التاجر على شحنته المرفوعة: كتابة مباشرة، ولا تُعرض القيمة الجديدة إلا بعد تأكيد الخادم
-function fbSaveOrderEdit(x, fields) {
+function fbSaveOrderEdit(x, fields, histText) {
   const next = Object.assign({}, x, { v: (Number(x.v) || 0) + 1 });
+  // حركة واحدة تُضاف إلى تاريخ الشحنة نفسها (القاعدة v16 تسمح بها للتاجر على شحنته المرفوعة فقط)
+  if (histText) next.hist = (x.hist || []).concat([{ ts: now(), by: me.name, text: String(histText) }]);
   fields.forEach(function (fd) {
     if (fd.key === 'cod' || fd.key === 'fee') next[fd.key] = Number(fd.to) || 0;
     else if (fd.key === 'desc') next.desc = String(fd.to);
@@ -4960,7 +4962,7 @@ onSubmit(async e => {
     // شحنة «مرفوع»: التاجر يعدّلها كلها مباشرة، بما فيها المبلغ (القواعد v15)،
     // ولا يرى القيمة الجديدة إلا بعد تأكيد الخادم
     if (me.role === 'merchant' && x.state === 'مرفوع') {
-      return fbSaveOrderEdit(x, fields).then(function (next) {
+      return fbSaveOrderEdit(x, fields, 'عدّل بيانات الشحنة — ' + ch.join(' | ')).then(function (next) {
         logAct('عدّل بيانات ' + code(next) + ': ' + ch.join(' | '));
         notify(['manager', 'staff'], 'تعديل على ' + code(next) + ' بواسطة ' + me.name);
         db.edit = 0; render();

@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.17';
+const BUILD = '2026-12-21.18';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -1569,7 +1569,7 @@ function impParse(text) {
     if (!gov) errs.push('المحافظة فارغة');
     else if (GOVS.indexOf(gov) < 0) errs.push('محافظة غير معروفة: ' + gov);
     if (!addr) errs.push('العنوان فارغ');
-    if (!(cod > 0)) errs.push('المبلغ المطلوب يجب أن يكون رقمًا أكبر من صفر');
+    if (String(g('المبلغ المطلوب')).trim() === '' || !(cod >= 0)) errs.push('المبلغ المطلوب يجب أن يكون رقمًا (الصفر مسموح)');
     const listFee = mu ? feeFor(mu.id, gov) : 0;
     const hasList = !!(mu && Number(mu.priceList) > 0);
     if (hasList && !(listFee > 0)) errs.push('المحافظة «' + gov + '» ليست في قائمة أسعار التاجر');
@@ -5003,8 +5003,13 @@ onSubmit(async e => {
     })
       .catch(err => {
         console.warn('create order', (err && (err.code || err.message)) || err);
-        fail('لم يُحفظ الطلب. توقف الاتصال أو الخدمة. بياناتك في النموذج، اضغط «أعد المحاولة».');
-        pageNotice('bad', 'لم تُحفظ الشحنة. بياناتك في النموذج. اضغط «أعد المحاولة».', {
+        // رفض الخادم ليس عطل اتصال: إعادة المحاولة وحدها لا تحلّه، فنقولها صريحة
+        const why = String((err && (err.code || err.message)) || '');
+        const msg = why.indexOf('permission') >= 0 || why.indexOf('PERMISSION') >= 0
+          ? 'رفض الخادم حفظ الشحنة. راجع بياناتها (المبلغ المطلوب والمحافظة) ثم أعد المحاولة، وإن تكرّر الرفض فأبلغ المكتب.'
+          : 'لم يُحفظ الطلب. توقف الاتصال أو الخدمة. بياناتك في النموذج، اضغط «أعد المحاولة».';
+        fail(msg);
+        pageNotice('bad', msg, {
           retry: function () { const b = document.querySelector('#orderErr [data-retryorder]'); if (b) b.click(); }
         });
       });

@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.28';
+const BUILD = '2026-12-21.29';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -5382,7 +5382,10 @@ onSubmit(async e => {
       .then(() => cu.updatePassword(n1))
       .then(() => {
         const mu = db.users.find(x => x.uid === cu.uid);
-        if (mu && mu.mustChange) { mu.mustChange = false; save(); }
+        if (mu) mu.mustChange = false;
+        me.mustChange = false;
+        // كتابة الحقل وحده على الخادم: القواعد تسمح لصاحبه برفعه عن نفسه فقط
+        try { FBX.db.collection('users').doc(cu.uid).update({ mustChange: false }); } catch (e) { }
         alert('تم تغيير كلمة المرور.');
         e.target.reset();
       })

@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.20';
+const BUILD = '2026-12-21.21';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -6951,6 +6951,12 @@ async function fbLoadAllW() {
       r = await fbLoadAll();
     }
     LOAD.first = false; syncClear(); return r;
+  } catch (e2) {
+    // بعد محاولتين: رسالة واحدة قصيرة، والمعروض يبقى كما هو حتى تعود الشبكة
+    if (me && db && db.users && db.users.length) {
+      pageNotice('bad', 'تعذّر تحديث البيانات الآن. المعروض هو آخر ما وصل، وسنعيد المحاولة تلقائيًا.', { retry: function () { softRefresh(); } });
+    }
+    throw e2;
   }
   finally { loadEnd(); }
 }

@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.12';
+const BUILD = '2026-12-21.13';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -4541,8 +4541,9 @@ document.addEventListener('click', async e => {
     const rFee = Math.max(0, Number((db.settings && db.settings.retFee) || 0));
     if (rFee > 0) x.retFee = rFee;
     x.hist.push({ ts: now(), by: me.name, text: 'وصل المرتجع إلى مخزن المرتجعات' + (rFee > 0 ? ' · شحن مرتجع ' + money(rFee) : '') });
-    logSaved('orders/' + x.id, 'استلم مرتجع ' + code(x) + ' في المخزن');
-    notify(['manager', 'staff', 'merchant'], 'مرتجع ' + code(x) + ' وصل إلى المخزن', [x.merchantId]);
+    logSaved('orders/' + x.id, 'استلم مرتجع ' + code(x) + ' في المخزن', function () {
+      notify(['manager', 'staff', 'merchant'], 'مرتجع ' + code(x) + ' وصل إلى المخزن', [x.merchantId]);
+    });
     render(); return;
   }
   if (t = e.target.closest('[data-retassign]')) {
@@ -4556,8 +4557,9 @@ document.addEventListener('click', async e => {
     if (!(await uiConfirm('تسليم المرتجع ' + code(x) + ' إلى ' + cu.name + ' ليوصّله إلى ' + userName(x.merchantId) + '؟'))) return;
     x.retCourier = cid;
     x.hist.push({ ts: now(), by: me.name, text: 'المرتجع أُسند إلى ' + cu.name + ' لتسليمه للتاجر' });
-    logSaved('orders/' + x.id, 'أسند مرتجعًا ' + code(x) + ' إلى ' + cu.name + ' للتسليم للتاجر');
-    notify(['manager', 'staff', 'courier', 'merchant'], 'مرتجع ' + code(x) + ' مع ' + cu.name + ' ليوصّله إلى التاجر', [x.merchantId, cid]);
+    logSaved('orders/' + x.id, 'أسند مرتجعًا ' + code(x) + ' إلى ' + cu.name + ' للتسليم للتاجر', function () {
+      notify(['manager', 'staff', 'courier', 'merchant'], 'مرتجع ' + code(x) + ' مع ' + cu.name + ' ليوصّله إلى التاجر', [x.merchantId, cid]);
+    });
     render(); return;
   }
   if (t = e.target.closest('[data-retcancel]')) {
@@ -4578,8 +4580,9 @@ document.addEventListener('click', async e => {
     if (!(await uiConfirm('تأكيد تسليم المرتجع ' + code(x) + ' إلى ' + userName(x.merchantId) + '؟'))) return;
     x.toMerchant = 1; x.retCourier = 0;
     x.hist.push({ ts: now(), by: me.name, text: 'المرتجع سُلّم للتاجر' });
-    logSaved('orders/' + x.id, 'سلّم مرتجعًا ' + code(x) + ' للتاجر ' + userName(x.merchantId));
-    notify(['manager', 'staff', 'merchant'], 'مرتجع ' + code(x) + ' وصل إلى التاجر', [x.merchantId]);
+    logSaved('orders/' + x.id, 'سلّم مرتجعًا ' + code(x) + ' للتاجر ' + userName(x.merchantId), function () {
+      notify(['manager', 'staff', 'merchant'], 'مرتجع ' + code(x) + ' وصل إلى التاجر', [x.merchantId]);
+    });
     render(); return;
   }
   if (t = e.target.closest('[data-printstmt]')) {
@@ -6121,14 +6124,15 @@ function fbAfter(key, fn) { FBX.after = FBX.after || {}; FBX.after[key] = fn; }
 function fbAfterDrop(key) { if (FBX.after) delete FBX.after[key]; }
 // سطر السجل لا يُكتب إلا بعد أن يقبل الخادم الحركة التي يصفها.
 // يُسجَّل على مفاتيح المستندات؛ فإن رُفضت الكتابة سقط السطر معها (fbAfterDrop)
-function logSaved(keys, text) {
+function logSaved(keys, text, after) {
   const list = (Array.isArray(keys) ? keys : [keys]).filter(Boolean);
-  if (!FB_ONLINE || !FBX || !list.length) { logAct(text); return; }
+  const runAfter = function () { if (typeof after === 'function') { try { after(); } catch (e) { } } };
+  if (!FB_ONLINE || !FBX || !list.length) { logAct(text); runAfter(); return; }
   let left = list.length;
   list.forEach(function (k) {
     fbAfter(k, function () {
       left--;
-      if (left <= 0) logAct(text);
+      if (left <= 0) { logAct(text); runAfter(); }
     });
   });
 }

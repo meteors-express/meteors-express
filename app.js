@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.38';
+const BUILD = '2026-12-21.39';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -1249,6 +1249,19 @@ function outboxUnfail(keys, reset) {
   });
   if (ch) outboxWrite(list);
 }
+// فشل معلن من جلسة سابقة: تُرفع علامته عند الفتح وتُعاد المحاولة بهدوء،
+// فإن فشلت مرة أخرى عادت الرسالة خلال ثوانٍ (لا تظهر وتختفي قبل أن تُقرأ)
+function outboxDemote() {
+  const list = outboxRead();
+  let ch = 0;
+  list.forEach(function (op) {
+    if (!op.f) return;
+    delete op.f; delete op.ft;
+    op.n = Math.max(Number(op.n) || 0, 4);
+    ch++;
+  });
+  if (ch) outboxWrite(list);
+}
 // كل ما في قائمة الإرسال يُحاول مع كل إرسال، حتى لو لم يعد ظاهرًا على الشاشة
 function outboxMergeOps(ops) {
   const list = outboxRead(), seen = {};
@@ -1303,6 +1316,8 @@ function unsavedDetails() {
 }
 function unsavedBanner() {
   let el = document.getElementById('unsavedBar');
+  // قبل انتهاء أول تحميل لا يُعرض شيء: قد يكون الفشل قديمًا وقد ينجح الإرسال الآن
+  if (!FBX || !FBX.ready) { if (el) el.remove(); return; }
   const list = outboxFailed();
   if (!list.length) {
     if (el) el.remove();
@@ -7314,6 +7329,7 @@ async function fbLoadAllW() {
     LOAD.first = false; syncClear(); return r;
   } catch (e2) {
     // بعد محاولتين: رسالة واحدة قصيرة، والمعروض يبقى كما هو حتى تعود الشبكة
+    try { FBX.ready = true; } catch (e) { }
     if (me && db && db.users && db.users.length) {
       pageNotice('bad', 'تعذّر تحديث البيانات الآن. المعروض هو آخر ما وصل، وسنعيد المحاولة تلقائيًا.', { retry: function () { softRefresh(); } });
     }
@@ -7710,6 +7726,8 @@ async function fbLoadAll() {
   });
   FBX.snap = fbSnapshot();
   outboxDropStale();   // ما بقي في قائمة الإرسال بعد تحميل كامل صار مطابقًا للخادم
+  outboxDemote();      // فشل قديم: يُعاد بهدوء، ويظهر مرة أخرى فقط إن فشل الآن
+  FBX.ready = true;
   // المسودة المحجوزة لا تدخل بصمة «ما أُرسل»، فتُرسل عند رفع الحجز
   Object.keys(FBX.hold || {}).forEach(k => {
     const parts = k.split('/');

@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.31';
+const BUILD = '2026-12-21.32';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -1203,11 +1203,47 @@ function onboardNote() {
   return '<div class="alert warn" id="onboardNote" style="border-inline-start:4px solid #8a5a00"><b>قبل أن تبدأ:</b><ul style="margin:6px 0 0;padding-inline-start:18px">' +
     miss.map(function (m) { return '<li>' + m + '</li>'; }).join('') + '</ul></div>';
 }
+/* ما يكتبه المستخدم في النموذج لا يضيع عند إعادة رسم الشاشة.
+   وصول بيانات من جهاز آخر — أو أي تحديث — كان يفرّغ الحقول التي يكتب فيها التاجر أو الموظف.
+   تُحفظ القيم ثم تُعاد كما هي، ويبقى المؤشر في موضعه. لا تُحفظ كلمة المرور ولا سعر الشحن المحسوب. */
+let formKeep = null, formDrop = false;
+function formCapture() {
+  const f = document.querySelector('#f') || document.querySelector('#ef');
+  if (!f) return null;
+  const vals = {}; let any = false;
+  [].slice.call(f.querySelectorAll('input,select,textarea')).forEach(function (el) {
+    const n = el.name;
+    if (!n || el.type === 'password' || el.type === 'file' || el.type === 'checkbox' || el.type === 'radio') return;
+    if (n === 'fee') return;   // سعر الشحن يُحسب من قائمة الأسعار، فلا يُعاد بقيمة قديمة
+    vals[n] = el.value;
+    if (String(el.value || '').trim()) any = true;
+  });
+  if (!any) return null;
+  const a = document.activeElement;
+  return { id: f.id, vals: vals, focus: (a && a.name && f.contains(a)) ? a.name : '',
+    sel: (a && a.selectionStart != null) ? [a.selectionStart, a.selectionEnd] : null };
+}
+function formRestore(k) {
+  if (!k) return;
+  const f = document.getElementById(k.id);
+  if (!f) return;
+  Object.keys(k.vals).forEach(function (n) {
+    const el = f.querySelector('[name="' + n + '"]');
+    if (!el || el.type === 'file' || el.type === 'checkbox') return;
+    if (String(el.value) === String(k.vals[n])) return;
+    el.value = k.vals[n];
+  });
+  if (k.focus) {
+    const a = f.querySelector('[name="' + k.focus + '"]');
+    if (a) { try { a.focus(); if (k.sel && a.setSelectionRange) a.setSelectionRange(k.sel[0], k.sel[1]); } catch (e) { } }
+  }
+}
 function render() {
   // بعد الخروج تُمسح البيانات، فلا يُرسم شيء عليها
   if (!db) return;
   try { if (me && db.view) localStorage.setItem('meteors_view', db.view); } catch (e) { }
   if (!me) {
+    formKeep = null;
     const wait = !!(FBX && (!fbAuthDone || fbBusy));
     $('#login').hidden = false; $('#app').hidden = true;
     // نموذج الدخول يظهر فورًا على جهاز لا جلسة سابقة له؛ وعلى جهاز معروف ننتظر الجلسة القائمة
@@ -1246,9 +1282,11 @@ function render() {
     ).join('') + '</div>';
   $('#bellBtn').classList.toggle('has', unread() > 0);
   stats();
+  formKeep = formDrop ? null : formCapture(); formDrop = false;
   page();
   labelTables();
   try { applyPend(); } catch (e) { }
+  try { formRestore(formKeep); } catch (e) { }
   try { unsavedBanner(); } catch (e) { }
   save();
 }
@@ -4994,6 +5032,7 @@ onSubmit(async e => {
       y: yearNow(), hist: [{ ts: now(), by: me.name, text: 'تم رفع البوليصة' }]
     };
     const done = nums => {
+      formDrop = true;   // بعد الحفظ يُفتح نموذج فارغ، فلا تُعاد بيانات الشحنة السابقة
       db.orders.push(withMerchant(Object.assign({}, draft, { num: nums[0] })));
       fbMarkSent('orders', [db.orders[db.orders.length - 1]]);
       logAct('رفع بوليصة ' + code(db.orders[db.orders.length - 1]) + ' لـ ' + userName(merchantId) + (canFee() ? ' بمبلغ ' + money(feeOut) : ''));

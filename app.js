@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.35';
+const BUILD = '2026-12-21.36';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -1175,6 +1175,18 @@ function applyPend() {
   }
 }
 // ما لم يؤكده الخادم بعد: يظهر على كل شاشة حتى لا يُقرأ رقم غير محفوظ بلا تحذير
+const OUTBOX_LABEL = { orders: 'شحنة', notifs: 'إشعار', audit: 'سطر سجل', custodies: 'عهدة', pays: 'إيصال دفع', pickups: 'طلب استلام', edits: 'طلب تعديل', users: 'حساب', directory: 'دليل', settings: 'إعدادات', priceLists: 'قائمة أسعار', branches: 'فرع', commLedger: 'سطر عمولات' };
+function outboxDetail() {
+  return outboxRead().map(function (op) {
+    const d = op.data || {};
+    const what = OUTBOX_LABEL[op.c] || op.c;
+    let ref = '';
+    if (op.c === 'orders' && d.num) ref = ' SH' + String(d.num).padStart(5, '0');
+    else if (op.c === 'pays' && d.no) ref = ' ' + d.no;
+    else if (op.c === 'custodies' && d.no) ref = ' رقم ' + d.no;
+    return what + ref + (op.del ? ' (حذف)' : '');
+  });
+}
 function unsavedBanner() {
   let el = document.getElementById('unsavedBar');
   const n = (FB_ONLINE && typeof outboxCount === 'function') ? outboxCount() : 0;
@@ -1182,10 +1194,37 @@ function unsavedBanner() {
   if (!el) {
     el = document.createElement('div');
     el.id = 'unsavedBar';
-    el.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:125;background:#8a5a00;color:#fff;padding:10px 14px;font-size:14px;font-weight:600;text-align:center';
+    el.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:125;background:#8a5a00;color:#fff;padding:10px 14px;font-size:14px;font-weight:600;' +
+      'display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:center;direction:rtl';
     document.body.appendChild(el);
   }
-  el.textContent = 'تغييرات لم يصل تأكيد الخادم بها بعد (' + n + '). الأرقام على الشاشة قد تكون غير محفوظة.';
+  const list = outboxDetail();
+  el.innerHTML = '';
+  const sp = document.createElement('span');
+  sp.textContent = 'تغييرات لم يصل تأكيد الشركة بها بعد (' + n + '): ' + list.slice(0, 4).join('، ') + (list.length > 4 ? ' و' + (list.length - 4) + ' غيرها' : '') + '. الأرقام على الشاشة قد تكون غير محفوظة.';
+  sp.style.cssText = 'flex:1;min-width:200px';
+  const b1 = document.createElement('button');
+  b1.type = 'button'; b1.textContent = 'أعد الإرسال الآن';
+  b1.style.cssText = 'flex:none;background:#fff;color:#5c3d00;border:0;border-radius:8px;padding:7px 14px;font:inherit;font-weight:700;cursor:pointer';
+  b1.onclick = function () { b1.disabled = true; b1.textContent = 'جارٍ الإرسال…'; try { fbFlush(); } catch (e) { } setTimeout(function () { try { unsavedBanner(); } catch (e) { } }, 1500); };
+  const b2 = document.createElement('button');
+  b2.type = 'button'; b2.textContent = 'اعرض التفاصيل';
+  b2.style.cssText = 'flex:none;background:transparent;color:#fff;border:1px solid #fff8;border-radius:8px;padding:7px 14px;font:inherit;cursor:pointer';
+  b2.onclick = function () {
+    pageNotice('bad', 'ما لم يصل تأكيده بعد (' + n + '):\n' + list.map(function (x, i) { return (i + 1) + '. ' + x; }).join('\n') + '\n\nاضغط «أعد المحاولة» لإرسالها الآن. لو تكرر الفشل، تحقق من الاتصال ثم أبلغ المكتب.', { retry: function () { try { fbFlush(); } catch (e) { } } });
+  };
+  el.appendChild(sp); el.appendChild(b1); el.appendChild(b2);
+}
+// بعد تحميل كامل من الشركة: أي شيء في قائمة الإرسال صار قديمًا، فالشاشة تطابق الخادم
+// (إلا المسودات المحجوزة التي رفضها الخادم وتنتظر قرار المستخدم)
+function outboxDropStale() {
+  try {
+    const list = outboxRead();
+    if (!list.length) return 0;
+    const keep = list.filter(function (op) { return !!(FBX && FBX.hold && FBX.hold[op.c + '/' + op.id]); });
+    outboxWrite(keep);
+    return list.length - keep.length;
+  } catch (e) { return 0; }
 }
 // فحص بدء العمل: ما ينقص هذا الحساب ليعمل من أول يوم، ومن يضيفه
 function onboardNote() {
@@ -6571,7 +6610,8 @@ async function fbFlush() {
   loadStart('جارٍ الحفظ…', { watch: 45, retry: function () { if (FB_ONLINE) fbFlush(); } });
   try {
     const ops = fbDiff();
-    if (!ops.length) { FBX.unsaved = outboxCount() > 0; fbSyncChip(); return; }
+    // لا فرق يعني أن الشاشة تطابق الشركة: ما بقي في قائمة الإرسال قديم، يُزال بدل أن يبقى معلّقًا
+    if (!ops.length) { outboxDropStale(); FBX.unsaved = outboxCount() > 0; fbSyncChip(); unsavedBanner(); return; }
     outboxAdd(ops);
     const done = [], failed = [], merged = [];
     for (const op of ops) {
@@ -7517,6 +7557,7 @@ async function fbLoadAll() {
     rows.forEach(x => { FBX.ver[c + '/' + fbKey(c, x)] = Number(x.v) || 0; });
   });
   FBX.snap = fbSnapshot();
+  outboxDropStale();   // ما بقي في قائمة الإرسال بعد تحميل كامل صار مطابقًا للخادم
   // المسودة المحجوزة لا تدخل بصمة «ما أُرسل»، فتُرسل عند رفع الحجز
   Object.keys(FBX.hold || {}).forEach(k => {
     const parts = k.split('/');

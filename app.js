@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.34';
+const BUILD = '2026-12-21.35';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -2178,27 +2178,27 @@ function alertDefs() {
   const held = o.filter(x => x.state === 'تم التسليم' && !x.cash && !x.holder);
   liveUsers().filter(u => u.role === 'courier').forEach(u => {
     const sum = held.filter(x => x.courierId === u.id).reduce((a, x) => a + collOf(x), 0);
-    if (sum > 0 && !u.on) out.push({ key: 'closedcourier:' + u.id, level: 'warn', text: 'مبالغ مع مندوب موقوف: ' + u.name + ' معه ' + money(sum) });
-    else if (sum > 0 && sum > courierMax(u)) out.push({ key: 'overlimit:' + u.id, level: 'warn', text: 'المندوب ' + u.name + ' معه ' + money(sum) + '، فوق حده الأقصى ' + money(courierMax(u)) });
+    if (sum > 0 && !u.on) out.push({ key: 'closedcourier:' + u.id, level: 'warn', go: 'cashboard', goText: 'اعرض العهد', text: 'مبالغ مع مندوب موقوف: ' + u.name + ' معه ' + money(sum) });
+    else if (sum > 0 && sum > courierMax(u)) out.push({ key: 'overlimit:' + u.id, level: 'warn', go: 'cashboard', goText: 'اعرض العهد', text: 'المندوب ' + u.name + ' معه ' + money(sum) + '، فوق حده الأقصى ' + money(courierMax(u)) });
 
   });
   const noCourier = o.filter(x => x.state === 'قيد التوصيل' && !x.courierId);
-  if (noCourier.length) out.push({ key: 'nocourier', level: 'warn', text: 'قيد التوصيل بلا مندوب: ' + cnt(noCourier.length, 'شحنة واحدة', 'شحنتان', 'شحنات') });
+  if (noCourier.length) out.push({ key: 'nocourier', level: 'warn', go: 'ship', goFilter: 'قيد التوصيل', goText: 'اعرض الشحنات', text: 'قيد التوصيل بلا مندوب: ' + cnt(noCourier.length, 'شحنة واحدة', 'شحنتان', 'شحنات') });
   const retWait = o.filter(x => x.state === 'قيد المرتجع');
-  if (retWait.length) out.push({ key: 'retwait', level: 'info', text: 'بانتظار استلام المخزن: ' + cnt(retWait.length, 'مرتجع واحد', 'مرتجعان', 'مرتجعات') });
+  if (retWait.length) out.push({ key: 'retwait', level: 'info', go: 'ret', goText: 'اعرض المرتجعات', text: 'بانتظار استلام المخزن: ' + cnt(retWait.length, 'مرتجع واحد', 'مرتجعان', 'مرتجعات') });
   const retHold = o.filter(x => x.state === 'مرتجع' && !x.toMerchant);
-  if (retHold.length) out.push({ key: 'rethold', level: 'info', text: 'في المخزن بانتظار الإرجاع إلى التاجر: ' + cnt(retHold.length, 'مرتجع واحد', 'مرتجعان', 'مرتجعات') });
+  if (retHold.length) out.push({ key: 'rethold', level: 'info', go: 'ret', goText: 'اعرض المرتجعات', text: 'في المخزن بانتظار الإرجاع إلى التاجر: ' + cnt(retHold.length, 'مرتجع واحد', 'مرتجعان', 'مرتجعات') });
   const slow = o.filter(x => x.state === 'قيد التوصيل' && daysSince((x.hist[x.hist.length - 1] || {}).ts) >= 3);
-  if (slow.length) out.push({ key: 'slow', level: 'warn', text: 'قيد التوصيل منذ 3 أيام أو أكثر: ' + cnt(slow.length, 'شحنة واحدة', 'شحنتان', 'شحنات') });
+  if (slow.length) out.push({ key: 'slow', level: 'warn', go: 'ship', goFilter: 'قيد التوصيل', goText: 'اعرض الشحنات', text: 'قيد التوصيل منذ 3 أيام أو أكثر: ' + cnt(slow.length, 'شحنة واحدة', 'شحنتان', 'شحنات') });
   const stuck = o.filter(x => (x.state === 'مرفوع' || x.state === 'في المخزن') && daysSince((x.hist[x.hist.length - 1] || {}).ts) >= 2);
-  if (stuck.length) out.push({ key: 'stuck', level: 'warn', text: 'متوقفة دون حركة أكثر من يومين: ' + cnt(stuck.length, 'شحنة واحدة', 'شحنتان', 'شحنات') });
+  if (stuck.length) out.push({ key: 'stuck', level: 'warn', go: 'ship', goFilter: 'مرفوع', goText: 'اعرض الشحنات', text: 'متوقفة دون حركة أكثر من يومين: ' + cnt(stuck.length, 'شحنة واحدة', 'شحنتان', 'شحنات') });
   const dueList = liveUsers().filter(u => u.role === 'merchant').map(u => ({
     u: u,
     due: o.filter(x => x.merchantId === u.id && dueOrder(x) && !x.paid).reduce((a, x) => a + payNet(x), 0)
   })).filter(r => r.due > 0);
-  if (dueList.length) out.push({ key: 'dues', level: 'info', text: 'مستحقات تجار غير مدفوعة: ' + cnt(dueList.length, 'تاجر واحد', 'تاجران', 'تجار') + (canFee() ? '، إجمالي ' + money(dueList.reduce((a, r) => a + r.due, 0)) : '') });
+  if (dueList.length) out.push({ key: 'dues', level: 'info', go: 'maccounts', goText: 'اعرض الحسابات', text: 'مستحقات تجار غير مدفوعة: ' + cnt(dueList.length, 'تاجر واحد', 'تاجران', 'تجار') + (canFee() ? '، إجمالي ' + money(dueList.reduce((a, r) => a + r.due, 0)) : '') });
   const owedTotal = liveUsers().filter(u => u.role === 'courier').reduce((a, u) => a + courierOwed(u.id), 0);
-  if (owedTotal > 0) out.push({ key: 'commowed', level: 'info', text: 'عمولات مستحقة للمندوبين: ' + money(owedTotal) });
+  if (owedTotal > 0) out.push({ key: 'commowed', level: 'info', go: 'cashboard', goText: 'اعرض العهد', text: 'عمولات مستحقة للمندوبين: ' + money(owedTotal) });
   const pendEdits = pendingEdits();
   if (pendEdits.length) out.push({ key: 'edits', level: 'warn', go: 'edits', goText: 'اعرض الطلبات', need: 'edits.approve', text: 'طلبات تعديل بانتظار الموافقة: ' + cnt(pendEdits.length, 'طلب واحد', 'طلبان', 'طلبات') });
   const openComp = o.filter(x => (x.notes || []).some(nt => nt.type === 'شكوى' && !nt.done)).length;
@@ -2222,9 +2222,17 @@ function syncAlerts() {
 function notifListHtml() {
   const list = myNotifs();
   if (!list.length) return '<p class="empty">لا توجد إشعارات. تصل هنا كل حركة على شحناتك ومدفوعاتك.</p>';
+  const defs = (typeof alertDefs === 'function' && me && me.role === 'manager') ? alertDefs() : [];
+  const goOf = key => defs.filter(d => 'alert:' + d.key === key)[0] || null;
   return '<div class="filters" style="padding:0 0 8px"><button class="mini" data-nreadall="1">تحديد الكل كمقروء</button></div>' +
-    list.map(n => '<div class="notif ' + (n.read ? '' : 'new') + '"><b>' + maskFeeText(n.text) + '</b><span>' + n.ts + '</span>' +
-      (n.read ? '' : '<button class="mini" data-nread="' + n.id + '">تم</button>') + '</div>').join('');
+    list.map(n => {
+      // التنبيه الذي ما زال صحيحًا يحمل زرًّا ينقل إلى شاشته، فلا يبقى نصًّا بلا مخرج
+      const d = n.key ? goOf(n.key) : null;
+      const go = (d && d.go && (!d.need || can(d.need)))
+        ? '<button class="mini" data-go="' + d.go + '"' + (d.goFilter ? ' data-ff="' + d.goFilter + '"' : '') + '>' + (d.goText || 'اعرض') + '</button>' : '';
+      return '<div class="notif ' + (n.read ? '' : 'new') + ' ' + (n.level || '') + '"><b>' + maskFeeText(n.text) + '</b><span>' + n.ts + '</span>' + go +
+        (n.read ? '' : '<button class="mini" data-nread="' + n.id + '">تم</button>') + '</div>';
+    }).join('');
 }
 function refreshBell() {
   const el = document.querySelector('#notifList');
@@ -6966,21 +6974,43 @@ function uiToast(text, kind) {
   if (!box) {
     box = document.createElement('div');
     box.id = 'toastBox';
-    box.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:80;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;max-width:min(92vw,560px)';
+    // أسفل الشاشة فوق شريط المزامنة: لا يغطي أزرار الشريط العلوي ولا يعترض النقر إلا على الرسالة نفسها
+    box.style.cssText = 'position:fixed;bottom:64px;left:50%;transform:translateX(-50%);z-index:80;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;max-width:min(92vw,560px)';
     document.body.appendChild(box);
   }
+  const k = kind === 'bad' ? 'bad' : kind === 'warn' ? 'warn' : kind === 'ok' ? 'ok' : 'info';
+  // التحذير والخطأ لا يختفيان وحدهما: يبقيان حتى يغلقهما المستخدم.
+  // النجاح والمعلومة يختفيان بعد ٨ ثوانٍ — وقت كافٍ للقراءة.
+  const sticky = (k === 'bad' || k === 'warn');
   const txt = String(text || '');
-  // الرسالة نفسها لا تتكرر فوق بعضها: واحدة تكفي
-  const same = Array.prototype.filter.call(box.children, function (ch) { return ch.textContent === txt; });
+  const same = Array.prototype.filter.call(box.children, function (ch) { return ch.getAttribute('data-txt') === txt; });
   if (same.length) { same[0].style.opacity = '1'; return; }
+  const bg = k === 'bad' ? '#7a1d1d' : k === 'warn' ? '#8a5a00' : k === 'ok' ? '#1c5c3a' : '#0E2233';
   const t = document.createElement('div');
-  t.textContent = txt;
-  t.style.cssText = 'background:' + (kind === 'bad' ? '#7a1d1d' : kind === 'ok' ? '#1c5c3a' : '#0E2233') + ';color:#fff;padding:11px 16px;border-radius:10px;' +
+  t.setAttribute('data-txt', txt);
+  t.setAttribute('data-kind', k);
+  if (sticky) t.setAttribute('role', 'alert');
+  t.style.cssText = 'background:' + bg + ';color:#fff;padding:11px 16px;border-radius:10px;display:flex;gap:12px;align-items:flex-start;' +
     'font-size:14px;line-height:1.6;box-shadow:0 6px 20px #0006;white-space:pre-line;text-align:right;direction:rtl;pointer-events:auto;' +
     'max-width:100%;opacity:0;transition:opacity .18s';
+  const sp = document.createElement('span');
+  sp.style.cssText = 'flex:1';
+  sp.textContent = txt;
+  t.appendChild(sp);
+  if (sticky) {
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.textContent = 'إغلاق';
+    x.style.cssText = 'flex:none;background:transparent;color:#fff;border:1px solid #fff8;border-radius:8px;padding:5px 12px;font:inherit;cursor:pointer';
+    x.onclick = function () { t.remove(); };
+    t.appendChild(x);
+  }
   box.appendChild(t);
+  // لا يتكدس أكثر من أربع رسائل تحذير: الأقدم يُزال حتى تبقى الشاشة مقروءة
+  const warns = Array.prototype.filter.call(box.children, function (ch) { return ch.getAttribute('data-kind') === 'bad' || ch.getAttribute('data-kind') === 'warn'; });
+  while (warns.length > 4) { const old = warns.shift(); if (old) old.remove(); }
   requestAnimationFrame(() => { t.style.opacity = '1'; });
-  setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 250); }, 5000);
+  if (!sticky) setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 250); }, 8000);
 }
 // مؤشر العمل: شريط أعلى الصفحة يظهر فور بدء أي قراءة أو كتابة، وشاشة كاملة
 // عندما لا تكون هناك بيانات معروضة بعد. البيانات القديمة تبقى أثناء التحديث الهادئ

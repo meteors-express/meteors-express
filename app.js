@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.32';
+const BUILD = '2026-12-21.33';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -1411,7 +1411,12 @@ function tableSales(list) {
   }).join('');
 }
 function table(list, pick) {
-  if (!list.length) return '<p class="empty">لا توجد شحنات بعد. ابدأ برفع بوليصة من «شحنة جديدة»، أو ارفع ملفًا من «استيراد».</p>';
+  if (!list.length) {
+    // بحث بلا نتيجة ليس شركة بلا شحنات: الرسالة تقول ما حدث فعلًا وتقترح المخرج
+    const q = String(searchQ || '').trim();
+    if (q) return '<p class="empty">لا توجد شحنة مطابقة لبحثك «' + esc(q) + '». امسح البحث أو جرّب رقم بوليصة أو اسمًا أو رقم هاتف آخر.</p>';
+    return '<p class="empty">لا توجد شحنات بعد. ابدأ برفع بوليصة من «شحنة جديدة»، أو ارفع ملفًا من «استيراد».</p>';
+  }
   const cap = Number(db.limitN) || 60;
   const shown = list.length > cap ? list.slice(0, cap) : list;
   const head = '<tr>' + (pick ? '<th class="pickcol">تحديد</th>' : '') + '<th>البوليصة</th><th>التاجر</th><th>المستلم</th><th>المحافظة</th><th>التحصيل</th><th>الحالة</th><th>المندوب</th><th>آخر حركة</th><th></th></tr>';

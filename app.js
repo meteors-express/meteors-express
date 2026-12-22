@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.33';
+const BUILD = '2026-12-21.34';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -7025,6 +7025,7 @@ function skelBlock(rows) {
   for (let i = 0; i < r; i++) h += '<div class="sklrow"><span class="sklc w1"></span><span class="sklc w2"></span><span class="sklc w3"></span></div>';
   return h + '</div>';
 }
+let SKELKEEP = null;
 function skeletonIfLoading() {
   if (!LOAD.n || !LOAD.vis) return;
   const p = document.getElementById('page');
@@ -7033,7 +7034,16 @@ function skeletonIfLoading() {
   if (!em) return;
   const d = document.createElement('div');
   d.innerHTML = skelBlock(5);
+  SKELKEEP = { em: em, sk: d.firstChild };
   em.replaceWith(d.firstChild);
+}
+// الصفوف الهيكلية بديل مؤقت: تعود الحالة الفارغة كما كانت فور انتهاء التحميل،
+// فلا تبقى الشاشة تُظهر تحميلًا لا ينتهي
+function skeletonRestore() {
+  const k = SKELKEEP; SKELKEEP = null;
+  if (!k || !k.sk || !k.em) return;
+  if (!k.sk.parentNode || !document.body.contains(k.sk)) return;
+  k.sk.replaceWith(k.em);
 }
 // كل بداية تزيد العدّاد ونهايتها تُنقصه، فلا يبقى المؤشر عالقًا إذا تداخلت عمليتان
 function loadStart(txt, opts) {
@@ -7066,6 +7076,7 @@ function loadEnd() {
   if (!LOAD.n) {
     clearTimeout(LOAD.slow); LOAD.slow = null; LOAD.txt = '';
     clearTimeout(LOAD.timer); LOAD.timer = null; LOAD.vis = false;
+    try { skeletonRestore(); } catch (e) { }
   }
   loadPaint();
 }

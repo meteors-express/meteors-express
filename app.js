@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.39';
+const BUILD = '2026-12-21.40';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -6836,6 +6836,10 @@ async function fbFlush() {
     } else {
       FBX.retryN = 0;
       clearTimeout(FBX.retry);
+      // بند بقي في قائمة الإرسال بلا علامة فشل (لم يُحاول في هذه الدورة): يُحاول مرة أخرى بعد قليل
+      let left = 0;
+      try { left = outboxRead().filter(function (o) { return !o.f; }).length; } catch (e) { left = 0; }
+      if (left) FBX.retry = setTimeout(function () { if (FB_ONLINE) fbFlush(); }, 8000);
     }
   } finally {
     FBX.busy = false;

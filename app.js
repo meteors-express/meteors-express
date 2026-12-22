@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.36';
+const BUILD = '2026-12-21.37';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -1174,54 +1174,174 @@ function applyPend() {
     line.hidden = true;
   }
 }
-// ما لم يؤكده الخادم بعد: يظهر على كل شاشة حتى لا يُقرأ رقم غير محفوظ بلا تحذير
+// ما لم يؤكده الخادم: لا يُعرض شيء ما دام الحفظ جاريًا، ولا يُعرض إلا ما فشل فعلًا
 const OUTBOX_LABEL = { orders: 'شحنة', notifs: 'إشعار', audit: 'سطر سجل', custodies: 'عهدة', pays: 'إيصال دفع', pickups: 'طلب استلام', edits: 'طلب تعديل', users: 'حساب', directory: 'دليل', settings: 'إعدادات', priceLists: 'قائمة أسعار', branches: 'فرع', commLedger: 'سطر عمولات' };
-function outboxDetail() {
-  return outboxRead().map(function (op) {
-    const d = op.data || {};
-    const what = OUTBOX_LABEL[op.c] || op.c;
-    let ref = '';
-    if (op.c === 'orders' && d.num) ref = ' SH' + String(d.num).padStart(5, '0');
-    else if (op.c === 'pays' && d.no) ref = ' ' + d.no;
-    else if (op.c === 'custodies' && d.no) ref = ' رقم ' + d.no;
-    return what + ref + (op.del ? ' (حذف)' : '');
+const FIELD_AR = { cod: 'مبلغ التحصيل', fee: 'سعر الشحن', state: 'الحالة', cust: 'بيانات العميل', courierId: 'المندوب', desc: 'الوصف', paid: 'المبلغ المدفوع', cash: 'النقد', merchantId: 'التاجر', branchId: 'الفرع', attempts: 'المحاولات', reason: 'سبب الإرجاع', moveTo: 'النقل' };
+// سبب عدم الحفظ كما يُقال للمستخدم بالعربية
+function outboxWhyText(w) {
+  if (w === 'perm') return 'رفض الخادم (صلاحية أو حالة السجل)';
+  if (w === 'net') return 'انقطاع الاتصال بالخادم';
+  if (w === 'tries') return 'تعذّر الحفظ بعد عدة محاولات';
+  if (w === 'nostore') return 'لم يصل تأكيد الحفظ من الخادم';
+  return 'رفض من الخادم';
+}
+function outboxWhyOf(err) {
+  const c = String((err && (err.code || err.message)) || '');
+  if (/permission-denied|unauthenticated|unauthorized/.test(c)) return 'perm';
+  if (/offline|unavailable|network|timeout|deadline|internal|aborted/.test(c)) return 'net';
+  return 'srv';
+}
+// وصف البند كما يراه المستخدم: نوعه ورقمه وما تغيّر فيه
+function outboxWhat(op) {
+  const d = op.data || {}, b = op.base || null;
+  const label = OUTBOX_LABEL[op.c] || op.c;
+  let ref = '';
+  if (op.c === 'orders' && d.num) ref = ' SH' + String(d.num).padStart(5, '0');
+  else if (op.c === 'pays' && d.no) ref = ' ' + d.no;
+  else if (op.c === 'custodies' && d.no) ref = ' رقم ' + d.no;
+  else if (op.c === 'users' && d.name) ref = ' «' + d.name + '»';
+  const head = label + ref;
+  if (op.del) return head + ' — حذف';
+  if (!b) return head + ' — إضافة';
+  const ch = [];
+  Object.keys(d).forEach(function (k) {
+    if (k === 'v' || k === 'at' || k === 'hist') return;
+    if (JSON.stringify(d[k]) !== JSON.stringify(b[k])) ch.push(FIELD_AR[k] || 'بيانات السجل');
   });
+  return head + ' — تعديل' + (ch.length ? ' ' + ch.slice(0, 3).join(' و') : '');
+}
+function outboxFailed() {
+  try { return outboxRead().filter(function (op) { return !!op.f; }); } catch (e) { return []; }
+}
+// تُعلَّم البنود فاشلة فقط بعد استنفاد المحاولات أو رفض الخادم، لا أثناء الانتظار
+function outboxFail(keys, why) {
+  if (!keys || !keys.length) return;
+  const set = {};
+  keys.forEach(function (k) { set[k] = 1; });
+  const list = outboxRead();
+  list.forEach(function (op) {
+    if (set[op.c + '/' + op.id]) { op.f = 1; op.why = why; op.ft = new Date().toISOString(); }
+  });
+  outboxWrite(list);
+}
+function outboxUnfail(keys) {
+  const set = {};
+  (keys || []).forEach(function (k) { set[k] = 1; });
+  const list = outboxRead();
+  let ch = 0;
+  list.forEach(function (op) {
+    if ((!keys || set[op.c + '/' + op.id]) && op.f) { delete op.f; delete op.why; delete op.ft; ch++; }
+  });
+  if (ch) outboxWrite(list);
+}
+// كل ما في قائمة الإرسال يُحاول مع كل إرسال، حتى لو لم يعد ظاهرًا على الشاشة
+function outboxMergeOps(ops) {
+  const list = outboxRead(), seen = {};
+  ops.forEach(function (o) { seen[o.c + '/' + o.id] = 1; });
+  list.forEach(function (o) {
+    const key = o.c + '/' + o.id;
+    if (seen[key]) return;
+    if (FBX && FBX.hold && FBX.hold[key]) return;
+    ops.push({ c: o.c, id: o.id, u: o.u, base: o.base, ver: o.ver, data: o.data, del: o.del });
+  });
+  return ops;
+}
+function unsavedDetails() {
+  const list = outboxFailed();
+  if (!list.length) return;
+  const back = document.createElement('div');
+  back.id = 'unsavedDetails';
+  back.style.cssText = 'position:fixed;inset:0;background:#0008;z-index:130;display:flex;align-items:center;justify-content:center;padding:18px';
+  const box = document.createElement('div');
+  box.style.cssText = 'background:#12293d;color:#fff;border-radius:14px;padding:18px;max-width:min(94vw,640px);width:100%;max-height:80vh;overflow:auto;box-shadow:0 12px 40px #0008;direction:rtl;text-align:right';
+  const h = document.createElement('div');
+  h.textContent = 'التغييرات التي لم تُحفظ (' + list.length + ')';
+  h.style.cssText = 'font-size:17px;font-weight:700;margin-bottom:10px';
+  box.appendChild(h);
+  list.forEach(function (op, i) {
+    const r = document.createElement('div');
+    let when = '';
+    try { when = op.ft ? new Date(op.ft).toLocaleString('ar-EG') : ''; } catch (e) { when = ''; }
+    r.textContent = (i + 1) + '. ' + outboxWhat(op) + ' — ' + outboxWhyText(op.why || 'srv') + (when ? ' · ' + when : '');
+    r.style.cssText = 'font-size:14px;line-height:1.9;padding:9px 11px;border-radius:8px;background:#ffffff14;margin-bottom:8px';
+    box.appendChild(r);
+  });
+  const note = document.createElement('div');
+  note.textContent = 'هذه التغييرات محفوظة على هذا الجهاز ولم تُثبت على الخادم. اضغط «أعد الإرسال الآن» بعد عودة الاتصال. لا تُغلق الصفحة قبل أن تختفي هذه الرسالة.';
+  note.style.cssText = 'font-size:13px;line-height:1.9;opacity:.9;margin:6px 0 14px';
+  box.appendChild(note);
+  const row = document.createElement('div');
+  row.style.cssText = 'display:flex;gap:10px;justify-content:flex-start;flex-wrap:wrap';
+  const b1 = document.createElement('button');
+  b1.type = 'button'; b1.textContent = 'أعد الإرسال الآن';
+  b1.style.cssText = 'background:#fff;color:#5c3d00;border:0;border-radius:9px;padding:9px 18px;font:inherit;font-weight:700;cursor:pointer';
+  b1.onclick = function () { back.remove(); try { FBX.retryN = 0; outboxUnfail(); unsavedBanner(); fbFlush(); } catch (e) { } };
+  const b2 = document.createElement('button');
+  b2.type = 'button'; b2.textContent = 'إغلاق';
+  b2.style.cssText = 'background:transparent;color:#fff;border:1px solid #ffffff55;border-radius:9px;padding:9px 18px;font:inherit;cursor:pointer';
+  b2.onclick = function () { back.remove(); };
+  row.appendChild(b1); row.appendChild(b2);
+  box.appendChild(row);
+  back.appendChild(box);
+  document.body.appendChild(back);
 }
 function unsavedBanner() {
   let el = document.getElementById('unsavedBar');
-  const n = (FB_ONLINE && typeof outboxCount === 'function') ? outboxCount() : 0;
-  if (!n) { if (el) el.remove(); return; }
+  const list = outboxFailed();
+  if (!list.length) {
+    if (el) el.remove();
+    try { document.body.style.paddingBottom = ''; } catch (e) { }
+    return;
+  }
   if (!el) {
     el = document.createElement('div');
     el.id = 'unsavedBar';
-    el.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:125;background:#8a5a00;color:#fff;padding:10px 14px;font-size:14px;font-weight:600;' +
-      'display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:center;direction:rtl';
+    // أسفل الشاشة: لا يغطي شريط التنقل ولا أزرار أعلى الشاشة
+    el.style.cssText = 'position:fixed;bottom:0;left:0;right:0;z-index:125;background:#8a5a00;color:#fff;padding:10px 14px;font-size:14px;font-weight:600;' +
+      'display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:center;direction:rtl;box-shadow:0 -4px 16px #0004';
     document.body.appendChild(el);
+    try { document.body.style.paddingBottom = '78px'; } catch (e) { }
   }
-  const list = outboxDetail();
+  const n = list.length;
+  const why = {};
+  list.forEach(function (op) { const w = op.why || 'srv'; why[w] = 1; });
+  const whyTxt = Object.keys(why).map(function (w) { return outboxWhyText(w); }).join('، ');
+  const items = list.map(function (op) { return outboxWhat(op); });
   el.innerHTML = '';
   const sp = document.createElement('span');
-  sp.textContent = 'تغييرات لم يصل تأكيد الشركة بها بعد (' + n + '): ' + list.slice(0, 4).join('، ') + (list.length > 4 ? ' و' + (list.length - 4) + ' غيرها' : '') + '. الأرقام على الشاشة قد تكون غير محفوظة.';
+  sp.textContent = 'لم يُحفظ ' + cnt(n, 'تغيير واحد', 'تغييران', 'تغييرات') + ' — السبب: ' + whyTxt + '. البنود: ' +
+    items.slice(0, 3).join('، ') + (items.length > 3 ? ' و' + (items.length - 3) + ' غيرها' : '') +
+    '. الأرقام المعروضة لا تشمل هذه التغييرات.';
   sp.style.cssText = 'flex:1;min-width:200px';
   const b1 = document.createElement('button');
   b1.type = 'button'; b1.textContent = 'أعد الإرسال الآن';
   b1.style.cssText = 'flex:none;background:#fff;color:#5c3d00;border:0;border-radius:8px;padding:7px 14px;font:inherit;font-weight:700;cursor:pointer';
-  b1.onclick = function () { b1.disabled = true; b1.textContent = 'جارٍ الإرسال…'; try { fbFlush(); } catch (e) { } setTimeout(function () { try { unsavedBanner(); } catch (e) { } }, 1500); };
-  const b2 = document.createElement('button');
-  b2.type = 'button'; b2.textContent = 'اعرض التفاصيل';
-  b2.style.cssText = 'flex:none;background:transparent;color:#fff;border:1px solid #fff8;border-radius:8px;padding:7px 14px;font:inherit;cursor:pointer';
-  b2.onclick = function () {
-    pageNotice('bad', 'ما لم يصل تأكيده بعد (' + n + '):\n' + list.map(function (x, i) { return (i + 1) + '. ' + x; }).join('\n') + '\n\nاضغط «أعد المحاولة» لإرسالها الآن. لو تكرر الفشل، تحقق من الاتصال ثم أبلغ المكتب.', { retry: function () { try { fbFlush(); } catch (e) { } } });
+  b1.onclick = function () {
+    b1.disabled = true; b1.textContent = 'جارٍ الإرسال…';
+    // تُخفى الرسالة أثناء المحاولة، فإن فشلت عادت بالسبب الجديد
+    try { FBX.retryN = 0; outboxUnfail(); unsavedBanner(); fbFlush(); } catch (e) { }
   };
+  const b2 = document.createElement('button');
+  b2.type = 'button'; b2.textContent = 'تفاصيل';
+  b2.style.cssText = 'flex:none;background:transparent;color:#fff;border:1px solid #fff8;border-radius:8px;padding:7px 14px;font:inherit;cursor:pointer';
+  b2.onclick = function () { try { unsavedDetails(); } catch (e) { } };
   el.appendChild(sp); el.appendChild(b1); el.appendChild(b2);
 }
-// بعد تحميل كامل من الشركة: أي شيء في قائمة الإرسال صار قديمًا، فالشاشة تطابق الخادم
-// (إلا المسودات المحجوزة التي رفضها الخادم وتنتظر قرار المستخدم)
+// بعد تحميل كامل: ما في قائمة الإرسال وصار الخادم يطابقه فعليًا يُزال بصمت
+// (تأكيد ضاع قبل إغلاق الصفحة). وما لا يطابقه يبقى حتى يُحاول إرساله من جديد
 function outboxDropStale() {
   try {
     const list = outboxRead();
-    if (!list.length) return 0;
-    const keep = list.filter(function (op) { return !!(FBX && FBX.hold && FBX.hold[op.c + '/' + op.id]); });
+    if (!list.length || !FBX || !FBX.snap) return 0;
+    const keep = list.filter(function (op) {
+      const key = op.c + '/' + op.id;
+      if (FBX.hold && FBX.hold[key]) return true;
+      if (op.c === 'settings') return true;
+      const row = FBX.snap[op.c] && FBX.snap[op.c][op.id];
+      if (op.del) return !!row;
+      if (!row) return true;
+      try { return !fbSameRow(op.data || {}, JSON.parse(row)); } catch (e) { return true; }
+    });
     outboxWrite(keep);
     return list.length - keep.length;
   } catch (e) { return 0; }
@@ -6609,11 +6729,14 @@ async function fbFlush() {
   clearTimeout(FBX.t);
   loadStart('جارٍ الحفظ…', { watch: 45, retry: function () { if (FB_ONLINE) fbFlush(); } });
   try {
-    const ops = fbDiff();
-    // لا فرق يعني أن الشاشة تطابق الشركة: ما بقي في قائمة الإرسال قديم، يُزال بدل أن يبقى معلّقًا
+    const ops = outboxMergeOps(fbDiff());
+    // لا فرق ولا قائمة إرسال: الشاشة تطابق الشركة
     if (!ops.length) { outboxDropStale(); FBX.unsaved = outboxCount() > 0; fbSyncChip(); unsavedBanner(); return; }
     outboxAdd(ops);
-    const done = [], failed = [], merged = [];
+    // محاولة جديدة: تُرفع علامة الفشل، فلا رسالة ما دامت المحاولة جارية
+    outboxUnfail(ops.map(function (o) { return o.c + '/' + o.id; }));
+    unsavedBanner();
+    const done = [], failed = [], merged = [], failWhy = {};
     for (const op of ops) {
       try {
         const r = await fbPushDoc(op);
@@ -6650,6 +6773,7 @@ async function fbFlush() {
         } catch (e2) { }
         if (op.del) { await refusedDelete(op, e); done.push(op); continue; }
         if (await refusedWrite(op, e)) { done.push(op); continue; }
+        failWhy[op.c + '/' + op.id] = outboxWhyOf(e);
         failed.push(op);
       }
     }
@@ -6667,7 +6791,16 @@ async function fbFlush() {
       FBX.retryN = Math.min((FBX.retryN || 0) + 1, 6);
       const wait = [2000, 5000, 15000, 30000, 60000, 120000][FBX.retryN - 1];
       clearTimeout(FBX.retry);
-      FBX.retry = setTimeout(() => { if (FB_ONLINE) fbFlush(); }, wait);
+      if (FBX.retryN >= 6) {
+        // استُنفدت المحاولات: تُعلَّم البنود فاشلة وتظهر الرسالة، والإعادة التلقائية تتوقف حتى يضغط المستخدم
+        const keys = failed.map(function (o) { return o.c + '/' + o.id; });
+        const k0 = Object.keys(failWhy)[0];
+        outboxFail(keys, k0 ? failWhy[k0] : 'tries');
+        FBX.unsaved = true;
+        fbSyncChip();
+      } else {
+        FBX.retry = setTimeout(() => { if (FB_ONLINE) fbFlush(); }, wait);
+      }
     } else {
       FBX.retryN = 0;
       clearTimeout(FBX.retry);
@@ -7265,12 +7398,8 @@ function cacheNote() {
 function fbSyncChip() {
   try { unsavedBanner(); } catch (e) { }
   if (!FB_ONLINE) return;
-  const pending = outboxCount();
-  const b = $('#demoBadge');
-  if (pending && FBX.busy) { fbSetSync('جارٍ إرسال ' + cnt(pending, 'تغيير', 'تغييرين', 'تغييرات') + '…', true); return; }
-  if (pending) { fbSetSync(cnt(pending, 'تغيير', 'تغييران', 'تغييرات') + ' بانتظار الإرسال — لا تغلق الصفحة', true); return; }
+  // لا شارة ولا رقم أثناء الحفظ أو الانتظار: التحذير يظهر فقط عند فشل حقيقي (شريط أسفل الشاشة)
   if (FBX.cached) { fbSetSync('بيانات محفوظة من آخر فتح — تُحدَّث الآن', true); return; }
-  if (FBX.busy) { fbSetSync('جارٍ الإرسال…', true); return; }
   fbSetSync('', false);
 }
 // إعادة إرسال ما بقي من جلسة سابقة، ودمجه في الذاكرة حتى تعرضه الشاشات
@@ -7286,6 +7415,11 @@ async function fbResumeOutbox() {
   const done = [];
   for (const e of list) {
     try {
+      // هل التغيير على الخادم أصلًا؟ تأكيد ضاع قبل إغلاق الصفحة لا يُعاد إرساله ولا يُعرض كتحذير
+      let sn = null;
+      try { sn = await FBX.db.collection(e.c).doc(String(e.id)).get(); } catch (e2) { sn = null; }
+      const srv = sn && sn.exists ? (sn.data() || {}) : null;
+      if (e.del ? !srv : (srv && fbSameRow(e.data || {}, srv))) { done.push(e); continue; }
       const r = await fbPushDoc(e);
       if (r && r.conflict && e.del) { await refusedDelete(e, null); done.push(e); continue; }
       if (r && r.conflict) {
@@ -7298,6 +7432,7 @@ async function fbResumeOutbox() {
     } catch (err) {
       if (e.del) { await refusedDelete(e, err); done.push(e); continue; }
       if (await refusedWrite(e, err)) { done.push(e); continue; }
+      outboxFail([e.c + '/' + e.id], outboxWhyOf(err));
       break;
     }
   }

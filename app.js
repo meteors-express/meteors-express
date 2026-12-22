@@ -1,6 +1,6 @@
 const KEY = 'meteors_v3';
 // بصمة النسخة: إذا كان الملف على السيرفر مختلفًا عن الملف العامل، يحدّث البرنامج نفسه مرة واحدة
-const BUILD = '2026-12-21.37';
+const BUILD = '2026-12-21.38';
 
 const SKEY = 'meteors_uid';
 const STATES = ['مرفوع', 'في المخزن', 'قيد التوصيل', 'تم التسليم', 'قيد المرتجع', 'مرتجع', 'فقدت'];
@@ -1224,13 +1224,28 @@ function outboxFail(keys, why) {
   });
   outboxWrite(list);
 }
-function outboxUnfail(keys) {
+// محاولة فاشلة تُحسب على البند نفسه: خمس محاولات فاشلة = فشل حقيقي تُعرض به الرسالة
+function outboxAttempt(key, why) {
+  const list = outboxRead();
+  let hit = null;
+  list.forEach(function (op) {
+    if (op.c + '/' + op.id === key) { op.n = (Number(op.n) || 0) + 1; op.why = why; hit = op; }
+  });
+  if (!hit) return 0;
+  if (hit.n >= 5) { hit.f = 1; hit.ft = new Date().toISOString(); }
+  outboxWrite(list);
+  return hit.n;
+}
+// رفع علامة الفشل: تلقائيًا تُبقى عدّة المحاولات، وبضغطة المستخدم تبدأ المحاولات من جديد
+function outboxUnfail(keys, reset) {
   const set = {};
   (keys || []).forEach(function (k) { set[k] = 1; });
   const list = outboxRead();
   let ch = 0;
   list.forEach(function (op) {
-    if ((!keys || set[op.c + '/' + op.id]) && op.f) { delete op.f; delete op.why; delete op.ft; ch++; }
+    if (keys && !set[op.c + '/' + op.id]) return;
+    if (op.f || op.ft) { delete op.f; delete op.ft; ch++; }
+    if (reset) { delete op.why; delete op.n; ch++; }
   });
   if (ch) outboxWrite(list);
 }
@@ -1241,6 +1256,7 @@ function outboxMergeOps(ops) {
   list.forEach(function (o) {
     const key = o.c + '/' + o.id;
     if (seen[key]) return;
+    if (o.f) return;                                     // فشل معلن: ينتظر ضغط «أعد الإرسال الآن»
     if (FBX && FBX.hold && FBX.hold[key]) return;
     ops.push({ c: o.c, id: o.id, u: o.u, base: o.base, ver: o.ver, data: o.data, del: o.del });
   });
@@ -1275,7 +1291,7 @@ function unsavedDetails() {
   const b1 = document.createElement('button');
   b1.type = 'button'; b1.textContent = 'أعد الإرسال الآن';
   b1.style.cssText = 'background:#fff;color:#5c3d00;border:0;border-radius:9px;padding:9px 18px;font:inherit;font-weight:700;cursor:pointer';
-  b1.onclick = function () { back.remove(); try { FBX.retryN = 0; outboxUnfail(); unsavedBanner(); fbFlush(); } catch (e) { } };
+  b1.onclick = function () { back.remove(); try { FBX.retryN = 0; outboxUnfail(null, true); unsavedBanner(); fbFlush(); } catch (e) { } };
   const b2 = document.createElement('button');
   b2.type = 'button'; b2.textContent = 'إغلاق';
   b2.style.cssText = 'background:transparent;color:#fff;border:1px solid #ffffff55;border-radius:9px;padding:9px 18px;font:inherit;cursor:pointer';
@@ -1319,7 +1335,7 @@ function unsavedBanner() {
   b1.onclick = function () {
     b1.disabled = true; b1.textContent = 'جارٍ الإرسال…';
     // تُخفى الرسالة أثناء المحاولة، فإن فشلت عادت بالسبب الجديد
-    try { FBX.retryN = 0; outboxUnfail(); unsavedBanner(); fbFlush(); } catch (e) { }
+    try { FBX.retryN = 0; outboxUnfail(null, true); unsavedBanner(); fbFlush(); } catch (e) { }
   };
   const b2 = document.createElement('button');
   b2.type = 'button'; b2.textContent = 'تفاصيل';
@@ -6774,6 +6790,7 @@ async function fbFlush() {
         if (op.del) { await refusedDelete(op, e); done.push(op); continue; }
         if (await refusedWrite(op, e)) { done.push(op); continue; }
         failWhy[op.c + '/' + op.id] = outboxWhyOf(e);
+        outboxAttempt(op.c + '/' + op.id, failWhy[op.c + '/' + op.id]);
         failed.push(op);
       }
     }
@@ -7432,7 +7449,7 @@ async function fbResumeOutbox() {
     } catch (err) {
       if (e.del) { await refusedDelete(e, err); done.push(e); continue; }
       if (await refusedWrite(e, err)) { done.push(e); continue; }
-      outboxFail([e.c + '/' + e.id], outboxWhyOf(err));
+      outboxAttempt(e.c + '/' + e.id, outboxWhyOf(err));
       break;
     }
   }
